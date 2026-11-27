@@ -641,7 +641,7 @@ window.MacBotSeguimiento = (function () {
       })
       .then(function (data) {
         if (!data.url) {
-          alert("Error subiendo archivo");
+          alert(data.error || "Error subiendo archivo");
           return;
         }
         syncPasoDesdeFormulario();

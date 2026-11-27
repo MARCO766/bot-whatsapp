@@ -142,7 +142,7 @@ window.MacBotOpenAIAgent = (function () {
   const CAPTION_MODES_VALIDOS = ["caption_item", "same_caption", "none"];
 
   const MAX_FOTO_BIBLIOTECA_BYTES = 2 * 1024 * 1024;
-  const UPLOAD_BIBLIOTECA_ENDPOINT = "/api/seguimiento-v2/upload-media";
+  const UPLOAD_BIBLIOTECA_ENDPOINT = "/subir-imagen-nodo-flujo";
   const MIME_FOTOS_BIBLIOTECA = [
     "image/jpeg",
     "image/jpg",
@@ -1614,9 +1614,7 @@ window.MacBotOpenAIAgent = (function () {
     marcarSubidaFotoBiblioteca(listIdCanon, true);
 
     const formData = new FormData();
-    formData.append("file", file);
-    formData.append("tipo", "imagen");
-    formData.append("conexion_whatsapp_id", conexionWhatsappId);
+    formData.append("archivo", file);
 
     fetch(UPLOAD_BIBLIOTECA_ENDPOINT, {
       method: "POST",

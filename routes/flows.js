@@ -38,6 +38,7 @@ const {
 } = require("../services/imageWhatsAppService");
 const { optimizarImagenFlujoStorage } = require("../services/flowImageStorageService");
 const { subirArchivoRm24hMedia } = require("../services/rm24hMediaStorage");
+const { subirMediaFlujo } = require("../services/flujosMediaStorage");
 
 const MAX_IMAGEN_NODO_FLUJO = LIMITE_IMAGEN_BYTES;
 
@@ -74,6 +75,14 @@ function responderLimiteImagenNodo(_req, res) {
   return res.status(400).json({
     error: "⚠️ La imagen supera el límite de 2MB. Usa una imagen más ligera.",
   });
+}
+
+function responderErrorMediaFlujo(res, error, fallback) {
+  const status = Number(error?.status) || 500;
+  const http = status >= 400 && status < 600 ? status : 500;
+  const mensaje = error?.publico === true && error.message ? error.message : fallback;
+  console.log(fallback + ":", error?.detalle || error?.response?.data || error?.message);
+  return res.status(http).json({ error: mensaje });
 }
 
 function responderLimiteInbox(req, res) {
@@ -230,39 +239,25 @@ router.post("/subir-archivo", protegerPanel, recibirArchivo(uploadSubirArchivo, 
       }
     }
 
-    const nombreArchivo =
-      Date.now() + "-" + Math.random().toString(36).substring(2) + "." + extension;
-
-    const rutaArchivo = `whatsapp/${req.session.usuario.id}/${nombreArchivo}`;
-
-    await axios.post(
-      `${SUPABASE_URL}/storage/v1/object/archivos/${rutaArchivo}`,
-      bufferSubir,
-      {
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-          "Content-Type": mimeSubir,
-          "x-upsert": "true"
-        }
-      }
-    );
-
-    const urlPublica = `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaArchivo}`;
+    const subida = await subirMediaFlujo({
+      buffer: bufferSubir,
+      mimetype: mimeSubir,
+      extension,
+      usuarioId: req.session.usuario.id,
+    });
 
     res.json({
       ok: true,
-      url: urlPublica,
+      url: subida.url,
       tipo: mimeSubir
     });
 
   } catch (error) {
-    console.log("ERROR SUBIENDO ARCHIVO:", error.response?.data || error.message);
-    res.status(500).json({ error: "Error subiendo archivo" });
+    return responderErrorMediaFlujo(res, error, "Error subiendo archivo");
   }
 });
 
-/** Solo nodo Contenido del builder — WEBP optimizado, máx 2MB entrada */
+/** Imagen nueva del Flow Builder (Contenido y biblioteca del agente) — WEBP, máx 2MB */
 router.post(
   "/subir-imagen-nodo-flujo",
   protegerPanel,
@@ -297,46 +292,25 @@ router.post(
         });
       }
 
-      const nombreArchivo =
-        Date.now() +
-        "-" +
-        Math.random().toString(36).substring(2) +
-        "." +
-        preparada.extension;
-
-      const rutaArchivo = `whatsapp/${req.session.usuario.id}/${nombreArchivo}`;
-
       console.log("☁️ subiendo a supabase");
 
-      await axios.post(
-        `${SUPABASE_URL}/storage/v1/object/archivos/${rutaArchivo}`,
-        preparada.buffer,
-        {
-          headers: {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${SUPABASE_KEY}`,
-            "Content-Type": preparada.mimetype,
-            "x-upsert": "true",
-          },
-        }
-      );
-
-      const urlPublica = `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaArchivo}`;
+      const subida = await subirMediaFlujo({
+        buffer: preparada.buffer,
+        mimetype: preparada.mimetype,
+        extension: preparada.extension,
+        usuarioId: req.session.usuario.id,
+      });
 
       console.log("✅ upload completado");
 
       res.json({
         ok: true,
-        url: urlPublica,
+        url: subida.url,
         tipo: preparada.mimetype,
         size: preparada.buffer.length,
       });
     } catch (error) {
-      console.log(
-        "ERROR SUBIENDO IMAGEN NODO FLUJO:",
-        error.response?.data || error.message
-      );
-      res.status(500).json({ error: "Error subiendo imagen" });
+      return responderErrorMediaFlujo(res, error, "Error subiendo imagen");
     }
   }
 );

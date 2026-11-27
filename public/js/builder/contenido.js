@@ -1312,7 +1312,7 @@ window.MacBotContenido = (function () {
       })
       .then(function (data) {
         if (!data.url) {
-          alert("Error al subir archivo");
+          alert(data.error || "Error al subir archivo");
           return;
         }
 
