@@ -237,12 +237,97 @@ function filaRpc(id, campos) {
   };
 }
 
+function consultaDe(url) {
+  return new URL(String(url), "https://example.supabase.co").searchParams;
+}
+
+function limitesFecha(url) {
+  let desde = null;
+  let hasta = null;
+  for (const valor of consultaDe(url).getAll("creado_en")) {
+    if (valor.startsWith("gte.")) desde = valor.slice(4);
+    if (valor.startsWith("lte.")) hasta = valor.slice(4);
+  }
+  return { desde, hasta };
+}
+
+function conexionPedida(url) {
+  const raw = consultaDe(url).get("conexion_whatsapp_id");
+  if (!raw) return null;
+  if (raw.startsWith("eq.")) return [raw.slice(3)];
+  if (raw.startsWith("in.(") && raw.endsWith(")")) {
+    return raw
+      .slice(4, -1)
+      .split(",")
+      .filter(Boolean);
+  }
+  return null;
+}
+
+function filtraFixture(filas, url) {
+  const usuario = consultaDe(url).get("usuario_id")?.replace(/^eq\./, "") || null;
+  const direccion = consultaDe(url).get("direccion")?.replace(/^eq\./, "") || null;
+  const flujo = consultaDe(url).get("flujo_id")?.replace(/^eq\./, "") || null;
+  const conexiones = conexionPedida(url);
+  const { desde, hasta } = limitesFecha(url);
+  return (filas || []).filter((fila) => {
+    if (usuario && fila.usuario_id !== usuario) return false;
+    if (conexiones && !conexiones.includes(fila.conexion_whatsapp_id)) return false;
+    if (direccion && fila.direccion !== direccion) return false;
+    if (flujo && fila.flujo_id !== flujo) return false;
+    if (desde && hasta && !instanteEnRangoInclusivo(fila.creado_en, desde, hasta)) return false;
+    return true;
+  });
+}
+
+function esConteoId(url, config) {
+  const select = consultaDe(url).get("select");
+  const range = String(config?.headers?.Range || "");
+  return select === "id" && (range === "0-0" || String(config?.headers?.Prefer || "").includes("count=exact"));
+}
+
+function servirFixture(url, config) {
+  if (url.includes("/conexiones_whatsapp") && url.includes("select=id")) {
+    return rows(state.fixture.conexiones || []);
+  }
+  if (url.includes("/mensajes")) {
+    const lista = filtraFixture(state.fixture.mensajes, url);
+    if (esConteoId(url, config)) return counted(lista.length);
+    return paginaDesdeLista(
+      lista.map((fila, i) => ({
+        id: fila.id || `fx-msg-${i}`,
+        cliente_numero: fila.cliente_numero,
+        direccion: fila.direccion,
+      })),
+      config
+    );
+  }
+  if (url.includes("/conversaciones") && url.includes("select=id")) {
+    return counted(filtraFixture(state.fixture.conversaciones, url).length);
+  }
+  if (url.includes("/crm_conversiones")) {
+    const lista = filtraFixture(state.fixture.ventas, url).map((fila) => ({
+      id: fila.id,
+      valor: fila.valor,
+      moneda: fila.moneda,
+    }));
+    if (url.includes("valor")) return paginaConversionesValor(lista, config);
+    if (url.includes("select=id")) return counted(lista.length);
+  }
+  return null;
+}
+
 function installStub() {
   axios.get = async (url, config) => {
     const target = String(url);
     const range = config?.headers?.Range || "";
     calls.push({ url: target, method: "GET", range, headers: config?.headers || {} });
+    if (state.fixture) {
+      const servido = servirFixture(target, config);
+      if (servido) return servido;
+    }
     if (target.includes("/conexiones_whatsapp") && target.includes("select=id")) {
+      if (state.conexiones) return rows(state.conexiones);
       return rows([{ id: LINE_A }, { id: LINE_B }]);
     }
     if (target.includes("/mensajes") && target.includes("select=id&") && target.includes("direccion=eq.saliente")) {
@@ -294,6 +379,11 @@ function installStub() {
     const target = String(url);
     calls.push({ url: target, method: "POST", body, headers: config?.headers || {} });
     if (target.includes("count_leads_por_linea")) {
+      const id = body?.p_conexion_whatsapp_id;
+      const mapa = state.fixture?.leadsPorConexion;
+      if (mapa && id != null && Object.prototype.hasOwnProperty.call(mapa, id)) {
+        return { data: mapa[id], headers: {} };
+      }
       return { data: state.leads, headers: {} };
     }
     if (target.includes("metricas_numeros_de_flujo")) {
@@ -338,6 +428,8 @@ function reset(extra = {}) {
   state.flujoLecturaPorConexion = null;
   state.numerosRpc = null;
   state.conversionesFilas = null;
+  state.fixture = null;
+  state.conexiones = null;
   state.rpcFilas = [
     filaRpc(LINE_A, {
       salientes: 5,
@@ -684,7 +776,7 @@ test("RPC ausente, timeout o incompleta vuelve al método anterior", async () =>
   }
 });
 
-test("con la bandera de prueba, una línea y un flujo usan la RPC; todas las líneas no", async () => {
+test("con la bandera, una línea, todas las líneas sin flujo y un flujo usan la RPC de conteos", async () => {
   process.env.METRICAS_RPC_RESUMEN_CONTEOS = "1";
   installStub();
   try {
@@ -739,11 +831,21 @@ test("con la bandera de prueba, una línea y un flujo usan la RPC; todas las lí
       ],
     });
     const todas = await computeResumen(USER_GRANDE, { periodo: "7d" });
-    assert.equal(postsRpc().length, 0);
-    assert.equal(todas.kpis.mensajesEnviados, 22);
-    assert.equal(todas.kpis.mensajesEntrantes, 14);
-    assert.equal(todas.kpis.respuestas, 4);
-    assert.notEqual(todas.kpis.mensajesEnviados, 6);
+    assert.equal(postsRpc().length, 1);
+    assert.equal(postsRpc()[0].body.p_flujo_id, null);
+    assert.equal(postsRpc()[0].body.p_usuario_id, USER_GRANDE);
+    assert.deepEqual(postsRpc()[0].body.p_conexiones, [LINE_A, LINE_B]);
+    assert.ok(postsRpc()[0].body.p_desde);
+    assert.ok(postsRpc()[0].body.p_hasta);
+    assert.ok(postsRpc()[0].body.p_desde_anterior);
+    assert.ok(postsRpc()[0].body.p_hasta_anterior);
+    assert.equal(conteosMensajes().length, 0);
+    assert.equal(todas.kpis.mensajesEnviados, 6);
+    assert.equal(todas.kpis.mensajesEntrantes, 3);
+    assert.equal(todas.kpis.respuestas, 2);
+    assert.equal(todas.kpis.conversaciones, 10);
+    assert.equal(todas.kpis.tendenciaConversaciones, 150);
+    assert.notEqual(todas.kpis.mensajesEnviados, 22);
     assert.equal(todas.kpis.leads, 8);
     assert.equal(todas.kpis.ventas, 0);
     assert.equal(todas.kpis.ingresos, 0);
@@ -1349,14 +1451,18 @@ test("todas las líneas con flujo no mezclan fuentes", async () => {
       entrantes: 7,
     });
     const resumenTodas = await computeResumen(USER_GRANDE, queryTodas);
+    assert.equal(postsRpc().length, 1);
+    assert.equal(postsRpc()[0].body.p_flujo_id, null);
+    assert.equal(resumenTodas.kpis.mensajesEnviados, 198);
+    assert.equal(resumenTodas.kpis.ventas, 0);
+    assert.equal(resumenTodas.kpis.leads, 8);
     const funnelTodas = await computeFunnel(USER_GRANDE, queryTodas);
     const diagnosticoTodas = await computeDiagnostico(USER_GRANDE, queryTodas);
-    assert.equal(postsRpc().length, 0);
-    assert.equal(resumenTodas.kpis.mensajesEnviados, 22);
-    assert.notEqual(resumenTodas.kpis.mensajesEnviados, 198);
+    assert.equal(postsRpc().length, 1);
     const respuestasFunnel = funnelTodas.etapas.find((paso) => paso.nombre === "Respuestas");
     assert.equal(respuestasFunnel.cantidad, 2);
     assert.notEqual(respuestasFunnel.cantidad, 99);
+    assert.notEqual(respuestasFunnel.cantidad, 198);
     assert.equal(diagnosticoTodas.ok, true);
     assert.equal(diagnosticoTodas.desde, funnelTodas.desde);
     assert.equal(diagnosticoTodas.hasta, funnelTodas.hasta);
@@ -1592,8 +1698,10 @@ test("todas las líneas sin flujo no consultan números de flujo", async () => {
     const resumen = await computeResumen(USER_GRANDE, { periodo: "7d" });
     assert.equal(postsNumerosRpc().length, 0);
     assert.equal(lecturasNumerosFlujo().length, 0);
-    assert.equal(postsRpc().length, 0);
+    assert.equal(postsRpc().length, 1);
+    assert.equal(postsRpc()[0].body.p_flujo_id, null);
     assert.equal(resumen.kpis.mensajesEnviados, 22);
+    assert.notEqual(resumen.kpis.mensajesEnviados, 5);
     assert.equal(resumen.kpis.ventas, 0);
     assert.equal(resumen.kpis.ingresos, 0);
     assert.equal(resumen.kpis.moneda, "BOB");
@@ -2086,3 +2194,318 @@ function conversacion(usuarioId, conexionId, clienteNumero, creadoEn) {
     creado_en: creadoEn,
   };
 }
+
+const LINE_C = "linea-c";
+const LINE_D = "linea-d";
+const LINE_E = "linea-e";
+const USER_CONTROL = "usuario-control";
+const USER_AJENO = "usuario-ajeno-metricas";
+const EN_PERIODO = "2026-11-05T12:00:00.000Z";
+const EN_ANTERIOR = "2026-10-25T12:00:00.000Z";
+const FUERA = "2026-11-11T00:00:00.000Z";
+
+function vistaResumen(resumen) {
+  return {
+    ok: resumen.ok,
+    periodo: resumen.periodo,
+    desde: resumen.desde,
+    hasta: resumen.hasta,
+    flujoId: resumen.flujoId,
+    source: resumen.source,
+    kpis: resumen.kpis,
+    salud: resumen.salud,
+    metaAds: resumen.metaAds,
+  };
+}
+
+function datosControlados() {
+  const query = { periodo: "custom", desde: DESDE, hasta: HASTA };
+  const rango = parseRango(query);
+  const anterior = rangoAnterior(rango.desde, rango.hasta, rango.periodo);
+  const ids = [LINE_A, LINE_B, LINE_C, LINE_D, LINE_E];
+  const mensajes = [
+    mensaje(USER_CONTROL, LINE_A, "59170000001", "entrante", EN_PERIODO),
+    mensaje(USER_CONTROL, LINE_A, "59170000001", "saliente", EN_PERIODO),
+    mensaje(USER_CONTROL, LINE_A, "59170000002", "entrante", "2026-11-06T12:00:00.000Z"),
+    mensaje(USER_CONTROL, LINE_A, null, "saliente", "2026-11-06T12:00:00.000Z"),
+    mensaje(USER_CONTROL, LINE_A, "", "entrante", "2026-11-06T13:00:00.000Z"),
+    mensaje(USER_CONTROL, LINE_A, "59170000001", "entrante", HASTA),
+    mensaje(USER_CONTROL, LINE_A, "59170000004", "entrante", FUERA),
+    mensaje(USER_CONTROL, LINE_A, "59170000009", "entrante", EN_ANTERIOR),
+    mensaje(USER_CONTROL, LINE_B, "59170000001", "entrante", EN_PERIODO),
+    mensaje(USER_CONTROL, LINE_B, "59170000003", "saliente", EN_PERIODO),
+    mensaje(USER_CONTROL, LINE_B, "59170000008", "entrante", EN_ANTERIOR),
+    mensaje(USER_CONTROL, LINE_C, " ", "entrante", EN_PERIODO),
+    mensaje(USER_AJENO, LINE_A, "59170000005", "entrante", EN_PERIODO),
+  ];
+  const conversaciones = [
+    conversacion(USER_CONTROL, LINE_A, "59170000001", EN_PERIODO),
+    conversacion(USER_CONTROL, LINE_A, "59170000002", "2026-11-06T12:00:00.000Z"),
+    conversacion(USER_CONTROL, LINE_A, "59170000009", EN_ANTERIOR),
+  ];
+  const ventas = [
+    { id: "va1", usuario_id: USER_CONTROL, conexion_whatsapp_id: LINE_A, valor: 10, moneda: "BOB", creado_en: EN_PERIODO },
+    { id: "va2", usuario_id: USER_CONTROL, conexion_whatsapp_id: LINE_A, valor: 2, moneda: "BOB", creado_en: HASTA },
+    { id: "vd1", usuario_id: USER_CONTROL, conexion_whatsapp_id: LINE_D, valor: 3, moneda: "USD", creado_en: EN_PERIODO },
+    { id: "vd2", usuario_id: USER_CONTROL, conexion_whatsapp_id: LINE_D, valor: 1.5, moneda: "BOB", creado_en: "2026-11-06T12:00:00.000Z" },
+    { id: "vant", usuario_id: USER_CONTROL, conexion_whatsapp_id: LINE_A, valor: 4, moneda: "BOB", creado_en: EN_ANTERIOR },
+    { id: "vfuera", usuario_id: USER_CONTROL, conexion_whatsapp_id: LINE_A, valor: 100, moneda: "USD", creado_en: FUERA },
+    { id: "vajeno", usuario_id: USER_AJENO, conexion_whatsapp_id: LINE_A, valor: 50, moneda: "BOB", creado_en: EN_PERIODO },
+  ];
+  const paramsBase = {
+    usuarioId: USER_CONTROL,
+    desde: rango.desde,
+    hasta: rango.hasta,
+    desdeAnterior: anterior.desde,
+    hastaAnterior: anterior.hasta,
+    flujoNumeros: null,
+  };
+  const filas = ids.map((id) =>
+    simularConteoLinea(mensajes, conversaciones, { ...paramsBase, conexionId: id })
+  );
+  return {
+    query,
+    rango,
+    anterior,
+    ids,
+    filas,
+    fixture: {
+      conexiones: ids.map((id) => ({ id })),
+      mensajes,
+      conversaciones,
+      ventas,
+      leadsPorConexion: {
+        [LINE_A]: 1,
+        [LINE_B]: 1,
+        [LINE_C]: 1,
+        [LINE_D]: 1,
+        [LINE_E]: 0,
+      },
+    },
+  };
+}
+
+test("el cálculo anterior y la RPC suman igual con datos controlados", async () => {
+  const datos = datosControlados();
+  const repetido = datos.filas[0].respuestas + datos.filas[1].respuestas;
+  assert.equal(datos.filas[0].respuestas, 2);
+  assert.equal(datos.filas[1].respuestas, 1);
+  assert.equal(repetido, 3);
+  assert.equal(datos.filas[2].respuestas, 1);
+  assert.equal(datos.filas[3].salientes, 0);
+  assert.equal(datos.filas[3].entrantes, 0);
+  assert.equal(datos.filas[4].conversaciones, 0);
+
+  process.env.METRICAS_RPC_RESUMEN_CONTEOS = "1";
+  installStub();
+  try {
+    reset({ rpcFilas: datos.filas, fixture: datos.fixture, leads: 0 });
+    const conRpc = await computeResumen(USER_CONTROL, datos.query);
+    assert.equal(postsRpc().length, 1);
+    const cuerpo = postsRpc()[0].body;
+    assert.equal(cuerpo.p_usuario_id, USER_CONTROL);
+    assert.equal(cuerpo.p_flujo_id, null);
+    assert.deepEqual(cuerpo.p_conexiones, datos.ids);
+    assert.equal(cuerpo.p_desde, datos.rango.desde);
+    assert.equal(cuerpo.p_hasta, datos.rango.hasta);
+    assert.equal(cuerpo.p_desde_anterior, datos.anterior.desde);
+    assert.equal(cuerpo.p_hasta_anterior, datos.anterior.hasta);
+    assert.equal(calls.filter((call) => call.url.includes("/mensajes")).length, 0);
+    assert.equal(
+      calls.filter((call) => call.url.includes("count_leads_por_linea")).length,
+      datos.ids.length * 2
+    );
+    assert.equal(
+      calls.filter((call) => call.method === "GET" && call.url.includes("/crm_conversiones") && call.url.includes("valor")).length,
+      datos.ids.length
+    );
+
+    assert.equal(conRpc.kpis.mensajesEnviados, 3);
+    assert.equal(conRpc.kpis.mensajesEntrantes, 6);
+    assert.equal(conRpc.kpis.respuestas, 4);
+    assert.notEqual(conRpc.kpis.respuestas, 3);
+    assert.equal(conRpc.kpis.conversaciones, 5);
+    assert.equal(conRpc.kpis.tendenciaConversaciones, 150);
+    assert.equal(conRpc.kpis.leads, 4);
+    assert.equal(conRpc.kpis.tendenciaLeads, 0);
+    assert.equal(conRpc.kpis.ventas, 4);
+    assert.equal(conRpc.kpis.tendenciaVentas, 300);
+    assert.equal(conRpc.kpis.ingresos, 13.5);
+    assert.equal(conRpc.kpis.moneda, "BOB");
+    assert.equal(conRpc.kpis.ingresosDesglose.BOB, 13.5);
+    assert.equal(conRpc.kpis.ingresosDesglose.USD, 3);
+    assert.equal(conRpc.kpis.tasaCierre, 80);
+    assert.equal(conRpc.kpis.conversion, 100);
+    assert.equal(conRpc.kpis.seguimientosActivos, 0);
+    assert.deepEqual(Object.keys(conRpc.kpis).sort(), [
+      "conversaciones",
+      "conversion",
+      "ingresos",
+      "ingresosDesglose",
+      "leads",
+      "mensajesEntrantes",
+      "mensajesEnviados",
+      "moneda",
+      "respuestas",
+      "seguimientosActivos",
+      "seguimientosCancelados",
+      "seguimientosEnviados",
+      "seguimientosRespondidos",
+      "tasaCierre",
+      "tendenciaConversaciones",
+      "tendenciaLeads",
+      "tendenciaVentas",
+      "ventas",
+    ]);
+    assert.equal(conRpc.ok, true);
+    assert.equal(conRpc.source, "supabase");
+    assert.equal(conRpc.flujoId, null);
+    assert.equal(conRpc.desde, datos.rango.desde);
+    assert.equal(conRpc.hasta, datos.rango.hasta);
+    assert.equal(typeof conRpc.salud.score, "number");
+    assert.equal(typeof conRpc.salud.label, "string");
+    assert.equal(typeof conRpc.metaAds.conectado, "boolean");
+    assert.equal(typeof conRpc.metaAds.mensaje, "string");
+
+    delete process.env.METRICAS_RPC_RESUMEN_CONTEOS;
+    reset({ rpcFilas: datos.filas, fixture: datos.fixture, leads: 0 });
+    const sinRpc = await computeResumen(USER_CONTROL, datos.query);
+    assert.equal(postsRpc().length, 0);
+    assert.ok(calls.filter((call) => call.url.includes("/mensajes")).length > 0);
+    assert.deepEqual(vistaResumen(sinRpc), vistaResumen(conRpc));
+  } finally {
+    restoreStub();
+    delete process.env.METRICAS_RPC_RESUMEN_CONTEOS;
+  }
+});
+
+test("todas las líneas sin flujo pide la RPC una vez para 1, 2, 3 y 4 conexiones", async () => {
+  process.env.METRICAS_RPC_RESUMEN_CONTEOS = "1";
+  installStub();
+  try {
+    const casos = [
+      [LINE_A],
+      [LINE_A, LINE_B],
+      [LINE_A, LINE_B, LINE_C],
+      [LINE_A, LINE_B, LINE_C, LINE_D],
+    ];
+    for (const ids of casos) {
+      const rpcFilas = ids.map((id, i) =>
+        filaRpc(id, {
+          salientes: i + 1,
+          entrantes: i,
+          respuestas: i,
+          clientes_con_mensaje: i,
+          conversaciones: i + 2,
+          conversaciones_anterior: 1,
+        })
+      );
+      reset({
+        conexiones: ids.map((id) => ({ id })),
+        rpcFilas,
+        salientes: 11,
+      });
+      const resumen = await computeResumen(USER_PEQUENO, { periodo: "30d" });
+      const suma = (campo) => rpcFilas.reduce((total, fila) => total + fila[campo], 0);
+      assert.equal(postsRpc().length, 1, String(ids.length));
+      assert.deepEqual(postsRpc()[0].body.p_conexiones, ids);
+      assert.equal(postsRpc()[0].body.p_flujo_id, null);
+      assert.equal(conteosMensajes().length, 0, String(ids.length));
+      assert.equal(resumen.kpis.mensajesEnviados, suma("salientes"));
+      assert.equal(resumen.kpis.mensajesEntrantes, suma("entrantes"));
+      assert.equal(resumen.kpis.respuestas, suma("respuestas"));
+      assert.equal(resumen.kpis.conversaciones, suma("conversaciones"));
+      const anterior = ids.length;
+      const tendencia = Math.round(((suma("conversaciones") - anterior) / anterior) * 1000) / 10;
+      assert.equal(resumen.kpis.tendenciaConversaciones, tendencia);
+      assert.notEqual(resumen.kpis.mensajesEnviados, 11 * ids.length);
+      assert.equal(resumen.kpis.ventas, 0);
+      assert.equal(resumen.kpis.ingresos, 0);
+      assert.equal(resumen.kpis.moneda, "BOB");
+      assert.equal(resumen.ok, true);
+      assert.equal(resumen.flujoId, null);
+    }
+  } finally {
+    restoreStub();
+    delete process.env.METRICAS_RPC_RESUMEN_CONTEOS;
+  }
+});
+
+test("fallo o respuesta incompleta de la RPC no publica totales falsos", async () => {
+  process.env.METRICAS_RPC_RESUMEN_CONTEOS = "1";
+  installStub();
+  try {
+    reset({
+      rpc: "timeout",
+      conexiones: [{ id: LINE_A }, { id: LINE_B }, { id: LINE_C }],
+      salientes: 11,
+      rpcFilas: [
+        filaRpc(LINE_A, { salientes: 99 }),
+        filaRpc(LINE_B, { salientes: 99 }),
+        filaRpc(LINE_C, { salientes: 99 }),
+      ],
+    });
+    const porTimeout = await computeResumen(USER_PEQUENO, { periodo: "7d" });
+    assert.ok(postsRpc().length >= 1);
+    assert.ok(conteosMensajes().length >= 3);
+    assert.equal(porTimeout.kpis.mensajesEnviados, 33);
+    assert.notEqual(porTimeout.kpis.mensajesEnviados, 0);
+    assert.notEqual(porTimeout.kpis.mensajesEnviados, 99);
+
+    reset({
+      rpc: "ausente",
+      conexiones: [{ id: LINE_A }, { id: LINE_B }],
+      salientes: 11,
+      rpcFilas: [filaRpc(LINE_A, { salientes: 99 }), filaRpc(LINE_B, { salientes: 99 })],
+    });
+    const ausente = await computeResumen(USER_PEQUENO, { periodo: "hoy" });
+    assert.equal(ausente.kpis.mensajesEnviados, 22);
+    assert.notEqual(ausente.kpis.mensajesEnviados, 0);
+
+    const cuatro = [LINE_A, LINE_B, LINE_C, LINE_D];
+    reset({
+      conexiones: cuatro.map((id) => ({ id })),
+      rpcFilas: [
+        filaRpc(LINE_A, { salientes: 40, conversaciones: 40, respuestas: 40 }),
+        filaRpc(LINE_B, { salientes: 40, conversaciones: 40, respuestas: 40 }),
+        filaRpc(LINE_C, { salientes: 40, conversaciones: 40, respuestas: 40 }),
+      ],
+      salientes: 11,
+    });
+    const incompleta = await computeResumen(USER_PEQUENO, { periodo: "7d" });
+    assert.equal(incompleta.kpis.mensajesEnviados, 44);
+    assert.notEqual(incompleta.kpis.mensajesEnviados, 120);
+    assert.notEqual(incompleta.kpis.mensajesEnviados, 0);
+    assert.equal(incompleta.kpis.ventas, 0);
+
+    for (const fila of [
+      { conexion_whatsapp_id: LINE_A, salientes: 9, entrantes: 1, respuestas: 1, clientes_con_mensaje: 1, conversaciones: 1 },
+      filaRpc(LINE_A, { salientes: -1 }),
+      filaRpc(LINE_A, { respuestas: 1.5 }),
+    ]) {
+      reset({
+        conexiones: [{ id: LINE_A }],
+        rpcFilas: [fila],
+        salientes: 11,
+      });
+      const resumen = await computeResumen(USER_PEQUENO, { periodo: "7d" });
+      assert.equal(resumen.kpis.mensajesEnviados, 11);
+      assert.notEqual(resumen.kpis.mensajesEnviados, 9);
+      assert.notEqual(resumen.kpis.mensajesEnviados, 0);
+    }
+
+    reset({
+      rpc: "timeout",
+      conexiones: [{ id: LINE_A }, { id: LINE_B }],
+      falloSalientes: true,
+      salientes: 11,
+    });
+    await assert.rejects(
+      () => computeResumen(USER_PEQUENO, { periodo: "7d" }),
+      (error) => error && error.code === "METRICAS_LECTURA_INCOMPLETA"
+    );
+  } finally {
+    restoreStub();
+    delete process.env.METRICAS_RPC_RESUMEN_CONTEOS;
+  }
+});

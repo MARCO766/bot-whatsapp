@@ -397,7 +397,8 @@ async function supabaseRpcJson(functionName, params) {
 
 /**
  * Apagada salvo METRICAS_RPC_RESUMEN_CONTEOS=1.
- * El resumen de producción no llama a metricas_resumen_conteos.
+ * Con la bandera, el resumen de una línea y el de todas las líneas sin flujo
+ * leen metricas_resumen_conteos. Todas las líneas con flujo no la llama.
  * Si la RPC falta, falla, hace timeout o devuelve una fila incompleta,
  * se usa el cálculo anterior. Ese fallo no se convierte en cero.
  */
@@ -2218,17 +2219,20 @@ async function resumenParcialDeLinea(usuarioId, rango, anterior, conexionWhatsap
 }
 
 /**
- * Todas las líneas sin flujo. No usa la RPC: embudo y diagnóstico cuentan
- * el distinto global, y esa suma por línea no está demostrada como equivalente.
- * Seguimientos y ventas anteriores se leen una vez para la lista de conexiones.
- * Ventas e ingresos del período salen de una lectura por línea.
- * Leads, conversaciones y respuestas se suman por el mismo arreglo de ids.
+ * Todas las líneas sin flujo.
+ * Con la bandera, una RPC sustituye los conteos de mensajes, respuestas y
+ * conversaciones de cada conexión. La suma sigue siendo por línea: un teléfono
+ * presente en dos conexiones cuenta en cada una, igual que el cálculo anterior.
+ * Leads, ventas, ingresos y seguimientos no salen de esa RPC.
+ * Embudo y diagnóstico no pasan por aquí: siguen con el distinto global.
+ * Si la RPC no sirve, se vuelve al cálculo por conexión. Un fallo no publica ceros.
  */
 async function loadResumenTodasLineasAgrupado(usuarioId, query, ids) {
   const rango = parseRango(query);
   const anterior = rangoAnterior(rango.desde, rango.hasta, rango.periodo);
-  const conteos = null;
-  const sumaConteos = conteos ? sumarFilasResumenConteos(conteos, ids) : null;
+  const conteosLeidos = await leerResumenConteosONull(usuarioId, ids, rango, anterior, null);
+  const sumaConteos = conteosLeidos ? sumarFilasResumenConteos(conteosLeidos, ids) : null;
+  const conteos = sumaConteos ? conteosLeidos : null;
   const lineasPromise = Promise.all(
     ids.map((id) =>
       resumenParcialDeLinea(
