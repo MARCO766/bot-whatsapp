@@ -7,6 +7,8 @@ window.MacBotContenido = (function () {
   const COMPACT_FROM = 4;
   const SCROLL_FROM = 7;
   const MAX_IMAGEN_FLUJO_BYTES = 2 * 1024 * 1024;
+  const MAX_DOCUMENTO_BYTES = 5 * 1024 * 1024;
+  const EXT_DOCUMENTO_PANEL = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt"];
   const MAX_BOTONES = 3;
   const MAX_TEXTO_BOTON = 20;
   let subidaImagenActiva = false;
@@ -28,6 +30,11 @@ window.MacBotContenido = (function () {
   let editingBlockIndex = -1;
   /** URL subida pendiente de confirmar (alta nueva: imagen + caption). */
   let imagenDraftUrl = null;
+  /** Subida de documento del panel. No comparte estado con audio, video ni imagen. */
+  let docUploadToken = 0;
+  let docSubiendo = false;
+  let docSubido = null;
+  let docArchivoPendiente = null;
 
   const BTN_AGREGAR_POR_TIPO = {
     texto: "Agregar texto",
@@ -264,11 +271,14 @@ window.MacBotContenido = (function () {
     }
 
     if (item.tipo === "doc" && item.valor) {
+      const etiquetaDoc = String(item.nombre || "").trim();
       return (
         '<div class="cnt-bubble cnt-bubble--media">' +
         '<span class="cnt-bubble-media-label">' +
         iconoTipo("doc") +
-        " Documento</span></div>"
+        " " +
+        esc(etiquetaDoc ? truncar(etiquetaDoc, 36) : "Documento") +
+        "</span></div>"
       );
     }
 
@@ -751,6 +761,7 @@ window.MacBotContenido = (function () {
     if (fileVid) fileVid.value = "";
     if (done) done.style.display = "none";
     ocultarProgresoImagen();
+    resetEstadoDocumento();
 
     const botonTexto = document.getElementById("cntPanelBotonTexto");
     if (botonTexto) botonTexto.value = "";
@@ -819,6 +830,10 @@ window.MacBotContenido = (function () {
     } else if (item.tipo === "doc") {
       const el = document.getElementById("cntPanelDocUrl");
       if (el) el.value = item.valor || "";
+      const nombreGuardado = String(item.nombre || "").trim();
+      if (nombreGuardado) {
+        mostrarEstadoDocumento(nombreGuardado, "Documento guardado", "ready");
+      }
     } else if (item.tipo === "boton") {
       const el = document.getElementById("cntPanelBotonTexto");
       if (el) el.value = item.texto || item.valor || "";
@@ -887,6 +902,7 @@ window.MacBotContenido = (function () {
             truncar(item.texto || item.valor, 28) +
             (nBtn ? " · " + nBtn + " btn" : "");
         }
+        else if (item.tipo === "doc") resumen = truncar(item.nombre || item.valor || "", 36);
         else resumen = truncar(item.descripcion || item.valor || "", 36);
 
         const editables = ["texto", "tiempo", "imagen", "audio", "video", "doc", "boton"];
@@ -1362,13 +1378,129 @@ window.MacBotContenido = (function () {
     subirArchivoPanel("cntPanelVideo", "video", true);
   }
 
+  function extensionDocumento(nombre) {
+    const base = String(nombre || "").toLowerCase().trim();
+    const punto = base.lastIndexOf(".");
+    if (punto < 1) return "";
+    return base.slice(punto);
+  }
+
+  function olvidarDocumentoEnCurso() {
+    docUploadToken += 1;
+    docSubiendo = false;
+    docSubido = null;
+    docArchivoPendiente = null;
+  }
+
+  function mostrarEstadoDocumento(nombre, estado, modo) {
+    const meta = document.getElementById("cntDocMeta");
+    const nombreEl = document.getElementById("cntDocNombre");
+    const estadoEl = document.getElementById("cntDocEstado");
+    const retry = document.getElementById("cntDocReintentar");
+    if (nombreEl) nombreEl.textContent = nombre || "";
+    if (estadoEl) {
+      estadoEl.textContent = estado || "";
+      estadoEl.className = "cnt-doc-estado" + (modo ? " cnt-doc-estado--" + modo : "");
+    }
+    if (meta) meta.style.display = nombre || estado ? "" : "none";
+    if (retry) retry.style.display = modo === "error" && docArchivoPendiente ? "" : "none";
+  }
+
+  function resetEstadoDocumento() {
+    olvidarDocumentoEnCurso();
+    const input = document.getElementById("cntPanelDoc");
+    if (input) input.value = "";
+    mostrarEstadoDocumento("", "", "");
+  }
+
+  function nombreDocumentoParaItem(url) {
+    if (docSubido && docSubido.url === url && docSubido.nombre) return docSubido.nombre;
+    if (isEditingBlock && editingBlockIndex >= 0) {
+      const prev = varianteActualPanel()[editingBlockIndex];
+      if (prev && prev.tipo === "doc" && String(prev.valor || "").trim() === url) {
+        return String(prev.nombre || "").trim();
+      }
+    }
+    return "";
+  }
+
+  function validarDocumentoLocal(file) {
+    const ext = extensionDocumento(file && file.name);
+    if (EXT_DOCUMENTO_PANEL.indexOf(ext) < 0) {
+      return "Formato no permitido. Usa PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX o TXT.";
+    }
+    if (file.size > MAX_DOCUMENTO_BYTES) {
+      return "El documento debe ser menor a 5MB";
+    }
+    return "";
+  }
+
+  function subirDocumentoSeleccionado(file) {
+    if (!file || docSubiendo) return;
+
+    docArchivoPendiente = file;
+    const errorLocal = validarDocumentoLocal(file);
+    if (errorLocal) {
+      mostrarEstadoDocumento(file.name, errorLocal, "invalid");
+      return;
+    }
+
+    const token = ++docUploadToken;
+    docSubiendo = true;
+    mostrarEstadoDocumento(file.name, "Subiendo…", "uploading");
+
+    const formData = new FormData();
+    formData.append("archivo", file);
+
+    fetch("/subir-archivo", { method: "POST", body: formData })
+      .then(function (res) {
+        return res.json().then(
+          function (data) {
+            return { ok: res.ok, data: data || {} };
+          },
+          function () {
+            return { ok: false, data: {} };
+          }
+        );
+      })
+      .then(function (result) {
+        if (token !== docUploadToken) return;
+        docSubiendo = false;
+        const data = result.data || {};
+        if (result.ok && data.url) {
+          docSubido = { url: data.url, nombre: file.name };
+          const urlEl = document.getElementById("cntPanelDocUrl");
+          if (urlEl) urlEl.value = data.url;
+          mostrarEstadoDocumento(file.name, "Documento listo", "ready");
+          return;
+        }
+        mostrarEstadoDocumento(file.name, data.error || "Error al subir archivo", "error");
+      })
+      .catch(function () {
+        if (token !== docUploadToken) return;
+        docSubiendo = false;
+        mostrarEstadoDocumento(file.name, "Error de red al subir", "error");
+      });
+  }
+
   function agregarDocDesdePanel() {
+    if (docSubiendo) {
+      mostrarToastContenido("Espera a que termine la subida del documento.");
+      return;
+    }
     const url = document.getElementById("cntPanelDocUrl")?.value?.trim();
-    if (!url) return;
+    if (!url) {
+      mostrarToastContenido("Sube un documento o pega una URL.");
+      return;
+    }
     const item = { tipo: "doc", valor: url };
+    const nombre = nombreDocumentoParaItem(url);
+    if (nombre) item.nombre = nombre;
     if (finalizarEdicionBloque(item)) return;
     varianteActualPanel().push(item);
-    document.getElementById("cntPanelDocUrl").value = "";
+    const urlEl = document.getElementById("cntPanelDocUrl");
+    if (urlEl) urlEl.value = "";
+    resetEstadoDocumento();
     onPanelChange();
   }
 
@@ -1419,6 +1551,7 @@ window.MacBotContenido = (function () {
     isEditingBlock = false;
     editingBlockIndex = -1;
     limpiarDraftImagen();
+    olvidarDocumentoEnCurso();
 
     const contenido = document.getElementById("panelNodoContenido");
     if (!contenido) return;
@@ -1472,8 +1605,17 @@ window.MacBotContenido = (function () {
       '<textarea id="cntPanelDescVid" rows="2" placeholder="Descripción (opcional)"></textarea>' +
       '<button type="button" class="cnt-btn cnt-btn-ghost" id="cntSubirVideo" style="margin-top:6px;">Subir video</button></div>' +
       '<div class="cnt-panel-field" id="cntFieldDoc" style="display:none;">' +
-      "<label>Documento (URL)</label>" +
-      '<input type="text" id="cntPanelDocUrl" placeholder="URL pública del PDF">' +
+      "<label>Documento</label>" +
+      '<input type="file" id="cntPanelDoc" class="cnt-doc-file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain">' +
+      '<div class="cnt-doc-row">' +
+      '<button type="button" class="cnt-btn cnt-btn-ghost" id="cntDocSeleccionar">Seleccionar archivo</button>' +
+      '<button type="button" class="cnt-btn cnt-btn-ghost" id="cntDocReintentar" style="display:none;">Reintentar</button>' +
+      "</div>" +
+      '<div id="cntDocMeta" class="cnt-doc-meta" style="display:none;">' +
+      '<strong id="cntDocNombre"></strong>' +
+      '<span id="cntDocEstado" class="cnt-doc-estado"></span></div>' +
+      "<label>URL manual</label>" +
+      '<input type="text" id="cntPanelDocUrl" placeholder="URL pública del documento">' +
       '<button type="button" class="cnt-btn cnt-btn-ghost" id="cntAddDoc" style="margin-top:6px;">Agregar documento</button></div>' +
       '<div class="cnt-panel-field" id="cntFieldBoton" style="display:none;">' +
       "<label>Texto del mensaje</label>" +
@@ -1524,6 +1666,20 @@ window.MacBotContenido = (function () {
     });
     document.getElementById("cntSubirAudio")?.addEventListener("click", guardarAudioDesdePanel);
     document.getElementById("cntSubirVideo")?.addEventListener("click", guardarVideoDesdePanel);
+    document.getElementById("cntDocSeleccionar")?.addEventListener("click", function () {
+      if (docSubiendo) return;
+      const input = document.getElementById("cntPanelDoc");
+      if (!input) return;
+      input.value = "";
+      input.click();
+    });
+    document.getElementById("cntPanelDoc")?.addEventListener("change", function () {
+      const file = this.files && this.files[0];
+      if (file) subirDocumentoSeleccionado(file);
+    });
+    document.getElementById("cntDocReintentar")?.addEventListener("click", function () {
+      if (docArchivoPendiente) subirDocumentoSeleccionado(docArchivoPendiente);
+    });
     document.getElementById("cntAddDoc")?.addEventListener("click", agregarDocDesdePanel);
     document.getElementById("cntAddBoton")?.addEventListener("click", agregarBotonDesdePanel);
     document.getElementById("cntGuardarPanel")?.addEventListener("click", guardarDesdePanel);
@@ -1548,6 +1704,7 @@ window.MacBotContenido = (function () {
     isEditingBlock = false;
     editingBlockIndex = -1;
     limpiarDraftImagen();
+    olvidarDocumentoEnCurso();
   }
 
   function getNodoActivo() {

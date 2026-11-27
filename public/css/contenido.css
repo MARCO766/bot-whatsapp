@@ -881,6 +881,62 @@
   color: #fda4af;
 }
 
+/* Documento del nodo Contenido: selector, nombre y estado. No afecta imagen. */
+#cntFieldDoc .cnt-doc-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+#cntFieldDoc .cnt-doc-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+#cntFieldDoc .cnt-doc-meta {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#cntFieldDoc .cnt-doc-meta strong {
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#cntFieldDoc .cnt-doc-estado {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+#cntFieldDoc .cnt-doc-estado--uploading {
+  color: #67e8f9;
+}
+
+#cntFieldDoc .cnt-doc-estado--ready {
+  color: #bbf7d0;
+}
+
+#cntFieldDoc .cnt-doc-estado--error,
+#cntFieldDoc .cnt-doc-estado--invalid {
+  color: #fda4af;
+}
+
 /* Upload imagen nodo Contenido (solo panel flujo) */
 #cntFieldImagen .cnt-img-upload {
   margin-top: 10px;
