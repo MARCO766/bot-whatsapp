@@ -20,7 +20,10 @@ const { reactivarBotConversacion } = require("./conversaciones/botPauseService")
 const {
   registrarCancelacionSesionFlujo,
   cancelarSesionPorResetbot,
+  obtenerSesion,
+  crearSesionCanceladaResetbot,
 } = require("./flowSessionService");
+const { sesionBloqueaReingreso } = require("./firstMessageService");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
@@ -112,6 +115,198 @@ function normalizarConexionIdReset(conexionWhatsappId) {
   return String(conexionWhatsappId).trim();
 }
 
+const RESULTADOS_PRIMER_LISTO = new Set([
+  "sesiones_canceladas",
+  "sesion_cancelled_creada",
+  "sesion_existente_permite_primer_mensaje",
+]);
+
+function referenciaDejaPrimerMensajeListo(resultado) {
+  return RESULTADOS_PRIMER_LISTO.has(resultado);
+}
+
+function millisStartedAt(sesion) {
+  const ms = new Date(sesion?.started_at).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Tras cancelar active|finished:
+ * - sin sesión: crear cancelled con started_at anterior al reset, para no
+ *   tapar una sesión que nazca durante la operación;
+ * - la más reciente ya permite Primer mensaje: no duplicar;
+ * - la más reciente sigue bloqueando y es anterior al reset: crear una
+ *   cancelled más nueva, porque el PATCH no la alcanzó;
+ * - apareció durante este reset: no taparla.
+ */
+function decidirReferenciaCanceladaResetbot({
+  filasCanceladas,
+  sesion,
+  inicioMs,
+} = {}) {
+  const sesionesCanceladas = Array.isArray(filasCanceladas)
+    ? filasCanceladas.length
+    : 0;
+
+  if (sesionesCanceladas > 0) {
+    return { crear: false, resultado: "sesiones_canceladas" };
+  }
+
+  if (!sesion) {
+    return { crear: true, resultado: "sin_sesion_crear_cancelled" };
+  }
+
+  if (!sesionBloqueaReingreso(sesion)) {
+    return {
+      crear: false,
+      resultado: "sesion_existente_permite_primer_mensaje",
+    };
+  }
+
+  const startedMs = millisStartedAt(sesion);
+  if (
+    Number.isFinite(inicioMs) &&
+    startedMs != null &&
+    startedMs >= inicioMs
+  ) {
+    return { crear: false, resultado: "sesion_nueva_durante_reset" };
+  }
+
+  return { crear: true, resultado: "sesion_bloqueante_crear_cancelled" };
+}
+
+function startedAtDeLaReferencia({ sesion, inicioMs }) {
+  if (!sesion) {
+    return new Date(inicioMs - 1).toISOString();
+  }
+
+  const ahoraMs = Date.now();
+  const startedMs = millisStartedAt(sesion);
+  const marcaMs =
+    startedMs != null && ahoraMs <= startedMs ? startedMs + 1 : ahoraMs;
+  return new Date(marcaMs).toISOString();
+}
+
+function detalleErrorResetbot(err) {
+  return err?.response?.data || err?.message || err;
+}
+
+function filaCanceladaCreada(fila) {
+  return Boolean(fila && fila.id && String(fila.status || "").trim() === "cancelled");
+}
+
+async function asegurarReferenciaCanceladaResetbot({
+  usuarioId,
+  conexionWhatsappId,
+  clienteNumero,
+  cancelar = cancelarSesionPorResetbot,
+  leer = obtenerSesion,
+  crear = crearSesionCanceladaResetbot,
+  inicioMs = Date.now(),
+} = {}) {
+  const clave = {
+    usuario_id: usuarioId,
+    conexion_whatsapp_id: conexionWhatsappId,
+    cliente_numero: clienteNumero,
+  };
+  const base = {
+    ...clave,
+    sesiones_canceladas: 0,
+    sesion_creada: false,
+  };
+
+  let filasCanceladas;
+  try {
+    filasCanceladas = await cancelar({
+      usuarioId,
+      conexionWhatsappId,
+      clienteNumero,
+    });
+  } catch (err) {
+    console.log("[RESETBOT] flow_session cancel:", detalleErrorResetbot(err));
+    return { ...base, resultado: "error_cancelacion" };
+  }
+
+  if (!Array.isArray(filasCanceladas)) {
+    return { ...base, resultado: "error_cancelacion" };
+  }
+
+  if (filasCanceladas.length > 0) {
+    return {
+      ...base,
+      sesiones_canceladas: filasCanceladas.length,
+      resultado: "sesiones_canceladas",
+    };
+  }
+
+  let sesion;
+  try {
+    sesion = await leer({
+      usuarioId,
+      conexionWhatsappId,
+      clienteNumero,
+    });
+  } catch (err) {
+    console.log("[RESETBOT] flow_session lectura:", detalleErrorResetbot(err));
+    return { ...base, resultado: "error_lectura" };
+  }
+
+  let decision = decidirReferenciaCanceladaResetbot({
+    filasCanceladas,
+    sesion,
+    inicioMs,
+  });
+
+  if (decision.crear) {
+    try {
+      sesion = await leer({
+        usuarioId,
+        conexionWhatsappId,
+        clienteNumero,
+      });
+    } catch (err) {
+      console.log("[RESETBOT] flow_session lectura:", detalleErrorResetbot(err));
+      return { ...base, resultado: "error_lectura" };
+    }
+    decision = decidirReferenciaCanceladaResetbot({
+      filasCanceladas,
+      sesion,
+      inicioMs,
+    });
+  }
+
+  if (!decision.crear) {
+    return { ...base, resultado: decision.resultado };
+  }
+
+  let creada;
+  try {
+    creada = await crear({
+      usuarioId,
+      conexionWhatsappId,
+      clienteNumero,
+      ahora: startedAtDeLaReferencia({ sesion, inicioMs }),
+    });
+  } catch (err) {
+    console.log(
+      "[RESETBOT] flow_session crear cancelled:",
+      detalleErrorResetbot(err)
+    );
+    return { ...base, resultado: "error_crear_cancelled" };
+  }
+
+  if (!filaCanceladaCreada(creada)) {
+    console.log("[RESETBOT] flow_session crear cancelled: respuesta sin fila cancelled");
+    return { ...base, resultado: "error_crear_cancelled" };
+  }
+
+  return {
+    ...base,
+    sesion_creada: true,
+    resultado: "sesion_cancelled_creada",
+  };
+}
+
 /**
  * Tras envío exitoso de RM24H: corta automatización sin mensaje WA ni cancelar seguimientos CRM.
  */
@@ -167,29 +362,40 @@ async function resetearFlujoLead(numero, usuarioId, conexionWhatsappId = null) {
     `[RESET_FLUJO_LEAD] numero=${num} usuarioId=${uid} conexionWhatsappId=${conexionId}`
   );
 
+  let referenciaFlowSession = {
+    usuario_id: uid,
+    conexion_whatsapp_id: conexionId,
+    cliente_numero: num,
+    sesiones_canceladas: 0,
+    sesion_creada: false,
+    resultado: "omitido_sin_conexion",
+  };
+
   if (conexionId) {
     await cerrarSesionOpenAICompleta(uid, conexionId, num, "resetbot");
     limpiarLastRepliesPro(uid, conexionId, num);
     limpiarLastRepliesOpenAI(uid, conexionId, num);
     limpiarPaymentReaderStatus(uid, conexionId, num);
     limpiarIAPaymentReaderStatus(uid, conexionId, num);
-    try {
-      await cancelarSesionPorResetbot({
-        usuarioId: uid,
-        conexionWhatsappId: conexionId,
-        clienteNumero: num,
-      });
-    } catch (err) {
-      console.log(
-        "[RESETBOT] flow_session cancel:",
-        err?.response?.data || err?.message || err
-      );
-    }
+    referenciaFlowSession = await asegurarReferenciaCanceladaResetbot({
+      usuarioId: uid,
+      conexionWhatsappId: conexionId,
+      clienteNumero: num,
+    });
+    console.log("[RESETBOT_FLOW_SESSION]", referenciaFlowSession);
   } else {
     console.log(
       "[RM24H_MULTI] resetbot omitido sesión IA — sin conexion_whatsapp_id",
       { lead: num, usuario: uid }
     );
+    console.log("[RESETBOT_FLOW_SESSION]", {
+      usuario_id: uid,
+      conexion_whatsapp_id: null,
+      cliente_numero: num,
+      sesiones_canceladas: 0,
+      sesion_creada: false,
+      resultado: "omitido_sin_conexion",
+    });
   }
 
   if (uid) {
@@ -279,7 +485,26 @@ async function resetearFlujoLead(numero, usuarioId, conexionWhatsappId = null) {
     }
   }
 
-  console.log("[RESETBOT] flujo cancelado");
+  const primerListo = referenciaDejaPrimerMensajeListo(referenciaFlowSession.resultado);
+  console.log("[RESETBOT_FLOW_SESSION_RESULTADO]", {
+    lead: num,
+    usuario: uid,
+    resultado: referenciaFlowSession.resultado,
+    sesiones_canceladas: referenciaFlowSession.sesiones_canceladas,
+    sesion_creada: referenciaFlowSession.sesion_creada,
+    primer_mensaje_listo: primerListo,
+  });
+
+  if (!primerListo) {
+    console.log(
+      "[RESETBOT] Primer mensaje no quedó habilitado | lead:",
+      num,
+      "| resultado:",
+      referenciaFlowSession.resultado
+    );
+    return { ok: false, motivo: referenciaFlowSession.resultado };
+  }
+
   console.log("[RESETBOT] esperando nuevo activador");
 
   try {
@@ -294,12 +519,15 @@ async function resetearFlujoLead(numero, usuarioId, conexionWhatsappId = null) {
   }
 
   console.log("[RESETBOT] Automatización reiniciada | lead:", num, "| usuario:", uid);
-  return { ok: true };
+  return { ok: true, motivo: referenciaFlowSession.resultado };
 }
 
 module.exports = {
   esComandoResetFlujo,
   resetearFlujoLead,
   finalizarFlujoLeadTrasRemarketing,
+  decidirReferenciaCanceladaResetbot,
+  asegurarReferenciaCanceladaResetbot,
+  referenciaDejaPrimerMensajeListo,
   MENSAJE_CONFIRMACION,
 };

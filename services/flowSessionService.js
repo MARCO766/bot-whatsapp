@@ -210,6 +210,49 @@ async function cancelarSesionPorResetbot({
 }
 
 /**
+ * Referencia de resetbot cuando no hay ninguna flow_session.
+ * No pasa por crearSesion: esa ruta cancela activas y abre un flujo real.
+ * Esquema: usuario_id, conexion_whatsapp_id, cliente_numero, status,
+ * started_at y last_activity_at son obligatorios. flujo_id, current_node_id,
+ * expires_at y finished_at aceptan null. status solo exige texto no vacío.
+ */
+function camposSesionCanceladaResetbot({
+  usuarioId,
+  conexionWhatsappId,
+  clienteNumero,
+  ahora = new Date().toISOString(),
+} = {}) {
+  return {
+    usuarioId,
+    conexionWhatsappId,
+    clienteNumero,
+    flujoId: null,
+    currentNodeId: null,
+    status: STATUS_CANCELLED,
+    startedAt: ahora,
+    lastActivityAt: ahora,
+    expiresAt: null,
+    finishedAt: null,
+  };
+}
+
+async function crearSesionCanceladaResetbot({
+  usuarioId,
+  conexionWhatsappId,
+  clienteNumero,
+  ahora,
+} = {}) {
+  return crearFlowSession(
+    camposSesionCanceladaResetbot({
+      usuarioId,
+      conexionWhatsappId,
+      clienteNumero,
+      ahora,
+    })
+  );
+}
+
+/**
  * Marca la sesión active más reciente como expired (no elimina la fila).
  * Usado por el runtime tras evaluarCicloVidaSesionFlujo (el evaluador no escribe).
  */
@@ -684,6 +727,8 @@ module.exports = {
   finalizarSesion,
   cancelarSesion,
   cancelarSesionPorResetbot,
+  camposSesionCanceladaResetbot,
+  crearSesionCanceladaResetbot,
   expirarSesion,
   obtenerSesionActiva,
   obtenerSesion,

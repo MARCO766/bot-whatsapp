@@ -72,22 +72,65 @@ function sesionBloqueaReingreso(sesion) {
  * Lógica histórica: primer mensaje absoluto = sin mensajes entrantes previos.
  * @returns {Promise<{ esPrimerMensaje: boolean, motivo: string }>}
  */
-async function calcularPorHistorialMensajes(usuarioId, clienteNumero, conexionWhatsappId) {
-  const url =
+function urlHistorialPrimerMensaje(usuarioId, clienteNumero, conexionWhatsappId) {
+  return (
     `${SUPABASE_URL}/rest/v1/mensajes?usuario_id=eq.${encodeURIComponent(usuarioId)}` +
     `&cliente_numero=eq.${encodeURIComponent(clienteNumero)}` +
     `&conexion_whatsapp_id=eq.${encodeURIComponent(conexionWhatsappId)}` +
     `&direccion=eq.entrante` +
     `&select=id` +
-    `&limit=1`;
+    `&limit=1`
+  );
+}
 
-  const res = await axios.get(url, { headers: supabaseHeaders() });
-  const existeHistorial = Boolean(res.data?.[0]);
+/**
+ * Decisión pura. Si hay sesión, el historial no se consulta.
+ * Sin sesión, solo cuenta que exista algún entrante previo en esa línea.
+ */
+function evaluarPrimerMensaje({ sesion, existeHistorialEntrante }) {
+  if (!sesion) {
+    const existe = Boolean(existeHistorialEntrante);
+    return {
+      esPrimerMensaje: !existe,
+      motivo: existe ? "historial_existente" : "historial_vacio",
+    };
+  }
 
-  return {
-    esPrimerMensaje: !existeHistorial,
-    motivo: existeHistorial ? "historial_existente" : "historial_vacio",
-  };
+  const status = textoStatus(sesion.status);
+  const bloquea = sesionBloqueaReingreso(sesion);
+
+  if (bloquea) {
+    const motivo =
+      status === STATUS_DEFAULT
+        ? "sesion_active"
+        : status === STATUS_FINISHED
+          ? "sesion_finished"
+          : "sesion_bloquea_reingreso";
+    return { esPrimerMensaje: false, motivo };
+  }
+
+  const motivo =
+    status === STATUS_EXPIRED
+      ? "sesion_expired"
+      : status === STATUS_CANCELLED
+        ? "sesion_cancelled"
+        : expiresAtYaVencio(sesion.expires_at)
+          ? "sesion_expires_at_vencido"
+          : "sesion_permite_reingreso";
+
+  return { esPrimerMensaje: true, motivo };
+}
+
+async function calcularPorHistorialMensajes(usuarioId, clienteNumero, conexionWhatsappId) {
+  const res = await axios.get(
+    urlHistorialPrimerMensaje(usuarioId, clienteNumero, conexionWhatsappId),
+    { headers: supabaseHeaders() }
+  );
+
+  return evaluarPrimerMensaje({
+    sesion: null,
+    existeHistorialEntrante: Boolean(res.data?.[0]),
+  });
 }
 
 /**
@@ -114,29 +157,7 @@ async function calcularEsPrimerMensaje(usuarioId, clienteNumero, conexionWhatsap
       return calcularPorHistorialMensajes(uid, num, conn);
     }
 
-    const status = textoStatus(sesion.status);
-    const bloquea = sesionBloqueaReingreso(sesion);
-
-    if (bloquea) {
-      const motivo =
-        status === STATUS_DEFAULT
-          ? "sesion_active"
-          : status === STATUS_FINISHED
-            ? "sesion_finished"
-            : "sesion_bloquea_reingreso";
-      return { esPrimerMensaje: false, motivo };
-    }
-
-    const motivo =
-      status === STATUS_EXPIRED
-        ? "sesion_expired"
-        : status === STATUS_CANCELLED
-          ? "sesion_cancelled"
-          : expiresAtYaVencio(sesion.expires_at)
-            ? "sesion_expires_at_vencido"
-            : "sesion_permite_reingreso";
-
-    return { esPrimerMensaje: true, motivo };
+    return evaluarPrimerMensaje({ sesion, existeHistorialEntrante: false });
   } catch (err) {
     console.log(
       "[FIRST_MESSAGE_CHECK] error:",
@@ -148,5 +169,7 @@ async function calcularEsPrimerMensaje(usuarioId, clienteNumero, conexionWhatsap
 
 module.exports = {
   calcularEsPrimerMensaje,
+  evaluarPrimerMensaje,
   sesionBloqueaReingreso,
+  urlHistorialPrimerMensaje,
 };
