@@ -259,12 +259,15 @@ function testSeparacionDeBuckets() {
   const seguimiento = leer("public/js/builder/seguimiento.js");
 
   assert.strictEqual(flows.split("subirMediaFlujo(").length - 1, 2);
-  assert.strictEqual(flows.split("/storage/v1/object/archivos/").length - 1, 1);
-  assert.strictEqual(flows.split("/storage/v1/object/public/archivos/").length - 1, 1);
+  assert.strictEqual(flows.split("/storage/v1/object/archivos/").length - 1, 0);
+  assert.strictEqual(flows.split("/storage/v1/object/public/archivos/").length - 1, 0);
   assert.ok(flows.includes("subirArchivoRm24hMedia"));
-  assert.ok(flows.includes("`whatsapp/${req.session.usuario.id}/${nombreArchivo}`"));
+  assert.ok(flows.includes("subirMediaConversacion"));
+  assert.ok(flows.includes('direccion: "saliente"'));
+  assert.ok(!flows.includes("`whatsapp/${req.session.usuario.id}/${nombreArchivo}`"));
 
-  assert.ok(webhook.includes("/storage/v1/object/archivos/"));
+  assert.ok(webhook.includes("subirMediaConversacion"));
+  assert.ok(!webhook.includes("/storage/v1/object/archivos/"));
   assert.ok(!webhook.includes("flujos-media"));
   assert.ok(whatsapp.includes("/storage/v1/object/archivos/"));
   assert.ok(whatsapp.includes("whatsapp-meta/"));

@@ -1144,6 +1144,45 @@ function enlaceImagenSeguimientoV2Listo(opciones, url) {
   );
 }
 
+function extensionPublicaDeUrl(url) {
+  try {
+    const base = new URL(String(url || "").trim()).pathname.split("/").pop() || "";
+    const punto = base.lastIndexOf(".");
+    if (punto < 0) return "";
+    return base.slice(punto).toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function enlaceImagenInboxListo(opciones, url, tipo = "image") {
+  if (opciones?.enlaceInboxListo !== true) return false;
+  if (normalizarTipoMediaWhatsApp(tipo) !== "image") return false;
+  const valor = String(url || "").trim();
+  if (!esUrlPublicaHttps(valor)) return false;
+  let pathname = "";
+  try {
+    pathname = new URL(valor).pathname;
+  } catch {
+    return false;
+  }
+  if (!pathname.includes("/storage/v1/object/public/conversations-media/")) return false;
+  const extension = extensionPublicaDeUrl(valor);
+  return extension === ".jpg" || extension === ".jpeg" || extension === ".png";
+}
+
+async function elegirUrlImagenEnvio(urlOriginal, opciones = {}, deps = {}) {
+  const tipo = deps.tipo || "image";
+  if (
+    enlaceImagenSeguimientoV2Listo(opciones, urlOriginal) ||
+    enlaceImagenInboxListo(opciones, urlOriginal, tipo)
+  ) {
+    return urlOriginal;
+  }
+  const resolver = deps.resolverLinkImagenWhatsApp || resolverLinkImagenWhatsApp;
+  return resolver(urlOriginal, opciones);
+}
+
 function aplicarCamposInsertSeguimiento(insertPayload, inbox) {
   if (inbox.origen === "seguimiento_v2") {
     insertPayload.conexion_whatsapp_id = inbox.conexionWhatsappId;
@@ -1188,11 +1227,7 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
         return false;
       }
 
-      if (enlaceImagenSeguimientoV2Listo(opcionesEnvio, urlOriginal)) {
-        urlEnvio = urlOriginal;
-      } else {
-        urlEnvio = await resolverLinkImagenWhatsApp(urlOriginal, opcionesEnvio);
-      }
+      urlEnvio = await elegirUrlImagenEnvio(urlOriginal, opcionesEnvio);
 
       if (urlEnvio !== urlOriginal) {
         console.log("????? URL FINAL PARA META (JPEG):", urlEnvio);
@@ -1536,4 +1571,6 @@ module.exports = {
   enviarBotonesWhatsApp,
   textoRegistradoMedia,
   enlaceImagenSeguimientoV2Listo,
+  enlaceImagenInboxListo,
+  elegirUrlImagenEnvio,
 };

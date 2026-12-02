@@ -48,11 +48,7 @@ const {
 const {
   resolverContenidoUnsupported,
 } = require("../services/whatsappUnsupportedInbound");
-const {
-  idConexionAlmacenEntrante,
-  motivoSinRutaMediaEntrante,
-  rutaMediaEntrante,
-} = require("../services/webhookMediaEntrante");
+const { subirMediaConversacion } = require("../services/conversationsMediaStorage");
 const { readTimingFromRow } = require("../services/conexionRespuestaTimingConfig");
 const {
   reclamarMensajeEntrantePorWamid,
@@ -75,6 +71,51 @@ const TOKEN = process.env.TOKEN;
 const PHONE_ID = process.env.PHONE_ID;
 
 const mensajesProcesados = new Set();
+
+function bufferDeDescarga(data) {
+  if (Buffer.isBuffer(data)) return data;
+  return Buffer.from(data);
+}
+
+async function guardarMediaEntranteWebhook(pedido, deps) {
+  const subida = await subirMediaConversacion(
+    {
+      buffer: bufferDeDescarga(pedido.buffer),
+      mimetype: pedido.mimetype,
+      tipo: pedido.tipo,
+      direccion: "entrante",
+      usuarioId: pedido.usuarioId,
+      conexionWhatsappId: pedido.conexionId,
+      clienteNumero: pedido.clienteNumero,
+      maxBytes: pedido.maxBytes,
+    },
+    deps
+  );
+  const url = String(subida?.url || "");
+  if (
+    subida?.bucket !== "conversations-media" ||
+    !url ||
+    url.includes("/object/public/archivos/") ||
+    url.includes("/object/archivos/")
+  ) {
+    const err = new Error("almacenamiento de conversación rechazado");
+    err.codigo = "BUCKET_INCORRECTO";
+    throw err;
+  }
+  return url;
+}
+
+async function urlEntranteONull(pedido, deps) {
+  try {
+    return await guardarMediaEntranteWebhook(pedido, deps);
+  } catch (error) {
+    console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
+      tipo: pedido?.tipo || null,
+      motivo: error.codigo || "subida_fallida",
+    });
+    return null;
+  }
+}
 
 async function obtenerBinarioMeta(mediaId, token, maxBytes) {
   const info = await axios.get(`https://graph.facebook.com/v19.0/${mediaId}`, {
@@ -512,13 +553,12 @@ await axios.post(
 );
 
 conexionWhatsappId = conexionWebhook?.id || null;
-const conexionIdAlmacen = idConexionAlmacenEntrante(conexionWebhook);
 let mediaUrlFinal = null;
 
 const hayArchivoEntrante = Boolean(
   message.audio?.id || message.image?.id || message.document?.id
 );
-if (hayArchivoEntrante && !conexionIdAlmacen && !conexionWebhook?.token) {
+if (hayArchivoEntrante && !conexionWhatsappId && !conexionWebhook?.token) {
   console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
     motivo: "conexion_whatsapp_id_ausente",
   });
@@ -542,41 +582,17 @@ if (audioSizeMB > 5) {
   return res.sendStatus(200);
 }
 
-    const nombreAudio = Date.now() + "-audio.ogg";
     text = "audio";
 
-    const rutaAudio = rutaMediaEntrante(
-      usuarioIdWebhook,
-      conexionIdAlmacen,
-      nombreAudio
-    );
-
-    if (!rutaAudio) {
-      console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
-        tipo: "audio",
-        motivo: motivoSinRutaMediaEntrante(
-          usuarioIdWebhook,
-          conexionIdAlmacen,
-          nombreAudio
-        ),
-      });
-    } else {
-      await axios.post(
-        `${SUPABASE_URL}/storage/v1/object/archivos/${rutaAudio}`,
-        audioData,
-        {
-          headers: {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${SUPABASE_KEY}`,
-            "Content-Type": "audio/ogg",
-            "x-upsert": "true"
-          }
-        }
-      );
-
-      mediaUrlFinal =
-        `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaAudio}`;
-    }
+    mediaUrlFinal = await urlEntranteONull({
+      buffer: audioData,
+      mimetype: "audio/ogg",
+      tipo: "audios",
+      maxBytes: LIMITE_AUDIO_BYTES,
+      usuarioId: conexionWebhook.usuario_id,
+      conexionId: conexionWebhook.id,
+      clienteNumero: from,
+    });
 
   } catch (error) {
 
@@ -612,41 +628,15 @@ if (message.image && message.image.id && conexionWebhook?.token) {
       return res.sendStatus(200);
     }
 
-    const nombreImagen =
-      Date.now() + "-imagen.jpg";
-
-    const rutaImagen = rutaMediaEntrante(
-      usuarioIdWebhook,
-      conexionIdAlmacen,
-      nombreImagen
-    );
-
-    if (!rutaImagen) {
-      console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
-        tipo: "imagen",
-        motivo: motivoSinRutaMediaEntrante(
-          usuarioIdWebhook,
-          conexionIdAlmacen,
-          nombreImagen
-        ),
-      });
-    } else {
-      await axios.post(
-        `${SUPABASE_URL}/storage/v1/object/archivos/${rutaImagen}`,
-        imageData,
-        {
-          headers: {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${SUPABASE_KEY}`,
-            "Content-Type": "image/jpeg",
-            "x-upsert": "true"
-          }
-        }
-      );
-
-      mediaUrlFinal =
-        `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaImagen}`;
-    }
+    mediaUrlFinal = await urlEntranteONull({
+      buffer: imageData,
+      mimetype: "image/jpeg",
+      tipo: "images",
+      maxBytes: LIMITE_IMAGEN_BYTES,
+      usuarioId: conexionWebhook.usuario_id,
+      conexionId: conexionWebhook.id,
+      clienteNumero: from,
+    });
 
     text = message.image.caption || "imagen";
 
@@ -684,45 +674,15 @@ if (message.document && message.document.id && conexionWebhook?.token) {
       return res.sendStatus(200);
     }
 
-    const extension =
-      message.document.filename?.split(".").pop() || "pdf";
-
-    const nombreDoc =
-      Date.now() + "-doc." + extension;
-
-    const rutaDoc = rutaMediaEntrante(
-      usuarioIdWebhook,
-      conexionIdAlmacen,
-      nombreDoc
-    );
-
-    if (!rutaDoc) {
-      console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
-        tipo: "documento",
-        motivo: motivoSinRutaMediaEntrante(
-          usuarioIdWebhook,
-          conexionIdAlmacen,
-          nombreDoc
-        ),
-      });
-    } else {
-      await axios.post(
-        `${SUPABASE_URL}/storage/v1/object/archivos/${rutaDoc}`,
-        docData,
-        {
-          headers: {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${SUPABASE_KEY}`,
-            "Content-Type":
-              message.document.mime_type || "application/pdf",
-            "x-upsert": "true"
-          }
-        }
-      );
-
-      mediaUrlFinal =
-        `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaDoc}`;
-    }
+    mediaUrlFinal = await urlEntranteONull({
+      buffer: docData,
+      mimetype: message.document.mime_type || "application/pdf",
+      tipo: "documents",
+      maxBytes: LIMITE_DOCUMENTO_WEBHOOK_BYTES,
+      usuarioId: conexionWebhook.usuario_id,
+      conexionId: conexionWebhook.id,
+      clienteNumero: from,
+    });
 
     text =
       message.document.filename || "documento";
@@ -1086,3 +1046,5 @@ return;
 
 module.exports = router;
 module.exports.intentarRegistrarLeadCtwaWebhook = intentarRegistrarLeadCtwaWebhook;
+module.exports.guardarMediaEntranteWebhook = guardarMediaEntranteWebhook;
+module.exports.urlEntranteONull = urlEntranteONull;

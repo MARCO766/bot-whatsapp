@@ -14,6 +14,7 @@ const {
   LIMITE_IMAGEN_BYTES,
   LIMITE_VIDEO_BYTES,
   LIMITE_INBOX_BYTES,
+  LIMITE_AUDIO_SALIDA_BYTES,
 } = require("../services/mediaRamLimits");
 const { convertirAudioInbox } = require("../services/audioInboxConvert");
 
@@ -31,6 +32,7 @@ const {
 const {
   enviarTextoWhatsApp,
   enviarMediaWhatsApp,
+  enlaceImagenInboxListo,
 } = require("../services/whatsappService");
 const {
   esArchivoImagen,
@@ -39,6 +41,7 @@ const {
 const { optimizarImagenFlujoStorage } = require("../services/flowImageStorageService");
 const { subirArchivoRm24hMedia } = require("../services/rm24hMediaStorage");
 const { subirMediaFlujo } = require("../services/flujosMediaStorage");
+const { subirMediaConversacion } = require("../services/conversationsMediaStorage");
 
 const MAX_IMAGEN_NODO_FLUJO = LIMITE_IMAGEN_BYTES;
 
@@ -351,11 +354,117 @@ router.post("/crear-flujo", protegerPanel, verificarLimiteNuevoFlujoSiempre, asy
 // 🚀 SERVIDOR
 const PORT = process.env.PORT || 3000;
 
+const NUMERO_CONVERSACION = /^\d{8,20}$/;
+
+async function buscarConexionPropiaInbox(conexionId, usuarioId) {
+  const respuesta = await axios.get(
+    `${SUPABASE_URL}/rest/v1/conexiones_whatsapp?id=eq.${encodeURIComponent(conexionId)}&usuario_id=eq.${encodeURIComponent(usuarioId)}&select=id,usuario_id`,
+    {
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+      },
+    }
+  );
+  return respuesta.data?.[0] || null;
+}
+
+async function resolverIdentidadSalienteInbox(pedido, deps = {}) {
+  const usuarioSesion = String(pedido.usuarioSesion ?? pedido.usuarioId ?? "").trim();
+  const conexionId = String(pedido.conexionId ?? pedido.conexionWhatsappId ?? "").trim();
+  const clienteNumero = String(pedido.clienteNumero ?? pedido.numero ?? "").trim();
+  if (!usuarioSesion || !conexionId || !NUMERO_CONVERSACION.test(clienteNumero)) {
+    const err = new Error("Faltan identificadores de la conversación");
+    err.codigo = "IDENTIDAD_INVALIDA";
+    throw err;
+  }
+  const buscar = deps.buscarConexion || buscarConexionPropiaInbox;
+  const fila = await buscar(conexionId, usuarioSesion);
+  if (!fila || String(fila.id) !== conexionId || String(fila.usuario_id) !== usuarioSesion) {
+    const err = new Error("La conexión no corresponde a esta conversación");
+    err.codigo = "CONEXION_AJENA";
+    throw err;
+  }
+  return {
+    usuarioId: String(fila.usuario_id),
+    conexionId: String(fila.id),
+    clienteNumero,
+  };
+}
+
+async function subirMediaSalienteInbox(pedido, deps = {}) {
+  const identidad = await resolverIdentidadSalienteInbox(pedido, deps);
+  const tipos = new Set(["images", "videos", "audios", "documents"]);
+  if (!tipos.has(pedido.tipo)) {
+    const err = new Error("Tipo de archivo no permitido");
+    err.codigo = "TIPO_INVALIDO";
+    throw err;
+  }
+  const buffer = Buffer.isBuffer(pedido.buffer) ? pedido.buffer : Buffer.from(pedido.buffer || []);
+  const subida = await subirMediaConversacion(
+    {
+      buffer,
+      mimetype: pedido.mimetype,
+      tipo: pedido.tipo,
+      direccion: "saliente",
+      usuarioId: identidad.usuarioId,
+      conexionWhatsappId: identidad.conexionId,
+      clienteNumero: identidad.clienteNumero,
+      maxBytes: pedido.maxBytes,
+    },
+    deps
+  );
+  const url = String(subida?.url || "");
+  if (
+    subida?.bucket !== "conversations-media" ||
+    !url.includes("/object/public/conversations-media/") ||
+    url.includes("/archivos/")
+  ) {
+    const err = new Error("almacenamiento de conversación rechazado");
+    err.codigo = "BUCKET_INCORRECTO";
+    throw err;
+  }
+  return { url, identidad };
+}
+
+async function subirYEnviarMediaSalienteInbox(pedido, deps = {}) {
+  const subida = await subirMediaSalienteInbox(pedido, deps);
+  const enviar = deps.enviarMedia || enviarMediaWhatsApp;
+  const opciones = {
+    usuarioId: subida.identidad.usuarioId,
+    conexionWhatsappId: subida.identidad.conexionId,
+  };
+  if (enlaceImagenInboxListo({ enlaceInboxListo: true }, subida.url, pedido.tipoWhatsApp)) {
+    opciones.enlaceInboxListo = true;
+  }
+  const resultado = await enviar(
+    pedido.numero || subida.identidad.clienteNumero,
+    pedido.tipoWhatsApp,
+    subida.url,
+    pedido.caption || "",
+    opciones
+  );
+  if (!resultado) {
+    const err = new Error("No se pudo enviar el archivo");
+    err.codigo = "ENVIO_NO_CONFIRMADO";
+    throw err;
+  }
+  return subida.url;
+}
+
+function mensajeEnvioNoConfirmado(tipo) {
+  if (tipo === "image") return "No se pudo enviar la imagen";
+  if (tipo === "video") return "No se pudo enviar el video";
+  if (tipo === "audio") return "No se pudo enviar el audio";
+  if (tipo === "document") return "No se pudo enviar el documento";
+  return "No se pudo enviar el archivo";
+}
+
 // =========================
 // ✍️ RESPONDER MANUAL
 // =========================
 
-async function handleInboxResponder(req, res) {
+async function handleInboxResponder(req, res, deps = {}) {
 
   try {
 
@@ -399,6 +508,8 @@ async function handleInboxResponder(req, res) {
     const sizeMB = req.file.size / 1024 / 1024;
 
     let tipoWhatsApp = null;
+    let tipoAlmacen = null;
+    let maxBytesAlmacen = null;
 
     // =========================
     // IMAGEN
@@ -433,6 +544,8 @@ async function handleInboxResponder(req, res) {
       }
 
       tipoWhatsApp = "image";
+      tipoAlmacen = "images";
+      maxBytesAlmacen = LIMITE_IMAGEN_BYTES;
     }
 
     // =========================
@@ -442,7 +555,6 @@ async function handleInboxResponder(req, res) {
 
     else if (mime.startsWith("video/")) {
 
-      const MAX_VIDEO_BYTES = 15 * 1024 * 1024;
       const mimeVideo = String(mime || "").toLowerCase();
       const extVideo = String(req.file.originalname || "")
         .split(".")
@@ -463,7 +575,7 @@ async function handleInboxResponder(req, res) {
         return res.send("❌ El video debe ser MP4 (video/mp4)");
       }
 
-      if (req.file.size > MAX_VIDEO_BYTES) {
+      if (req.file.size > LIMITE_VIDEO_BYTES) {
         if (wantsInboxJson(req)) {
           return res.status(400).json({
             ok: false,
@@ -479,6 +591,8 @@ async function handleInboxResponder(req, res) {
         req.file.originalname = "video.mp4";
       }
       tipoWhatsApp = "video";
+      tipoAlmacen = "videos";
+      maxBytesAlmacen = LIMITE_VIDEO_BYTES;
 
     }
 
@@ -517,6 +631,8 @@ else if (mime.startsWith("audio/")) {
   req.file.mimetype = convertido.mimetype;
   req.file.originalname = convertido.originalname;
   req.file.size = convertido.buffer.length;
+  tipoAlmacen = "audios";
+  maxBytesAlmacen = LIMITE_AUDIO_SALIDA_BYTES;
 
 }
 
@@ -539,6 +655,8 @@ else if (mime.startsWith("audio/")) {
     ) {
 
       tipoWhatsApp = "document";
+      tipoAlmacen = "documents";
+      maxBytesAlmacen = LIMITE_INBOX_BYTES;
 
     }
 
@@ -548,71 +666,61 @@ else if (mime.startsWith("audio/")) {
 
     }
 
-    // =========================
-    // SUBIR A SUPABASE
-    // =========================
-
-    const extension = req.file.originalname.split(".").pop();
-
-    const nombreArchivo =
-      Date.now() +
-      "-" +
-      Math.random().toString(36).substring(2) +
-      "." +
-      extension;
-
-    const rutaArchivo =
-      `whatsapp/${req.session.usuario.id}/${nombreArchivo}`;
-
-    await axios.post(
-
-      `${SUPABASE_URL}/storage/v1/object/archivos/${rutaArchivo}`,
-
-      req.file.buffer,
-
-      {
-
-        headers: {
-
-          apikey: SUPABASE_KEY,
-
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-
-          "Content-Type": req.file.mimetype,
-
-          "x-upsert": "true"
-
+    const enviarSaliente = deps.enviarSaliente || subirYEnviarMediaSalienteInbox;
+    try {
+      await enviarSaliente({
+        buffer: req.file.buffer,
+        mimetype: req.file.mimetype,
+        tipo: tipoAlmacen,
+        tipoWhatsApp,
+        maxBytes: maxBytesAlmacen,
+        usuarioSesion: String(req.session.usuario.id).trim(),
+        conexionId: conexionWhatsappId,
+        clienteNumero: String(numero || "").trim(),
+        numero,
+        caption: respuesta || "",
+      });
+    } catch (errorSubida) {
+      const codigo = errorSubida.codigo || "";
+      if (codigo === "ARCHIVO_DEMASIADO_GRANDE") {
+        if (tipoWhatsApp === "image") return res.send("❌ Imagen máxima 2MB");
+        if (tipoWhatsApp === "video") {
+          const mensaje = "El video debe ser menor a 15MB";
+          if (wantsInboxJson(req)) return res.status(400).json({ ok: false, error: mensaje });
+          return res.send("❌ " + mensaje);
         }
-
+        if (tipoWhatsApp === "audio") {
+          const mensaje = "El audio debe ser menor a 16MB";
+          if (wantsInboxJson(req)) return res.status(400).json({ ok: false, error: mensaje });
+          return res.send("❌ " + mensaje);
+        }
+        const mensaje = "El documento debe ser menor a 15MB";
+        if (wantsInboxJson(req)) return res.status(400).json({ ok: false, error: mensaje });
+        return res.send("❌ " + mensaje);
       }
-
-    );
-
-    const urlPublica =
-      `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaArchivo}`;
-
-    // =========================
-    // ENVIAR WHATSAPP
-    // =========================
-
-    await enviarMediaWhatsApp(
-
-      numero,
-
-      tipoWhatsApp,
-
-      urlPublica,
-
-      respuesta || "",
-
-      {
-
-        usuarioId: req.session.usuario.id,
-        conexionWhatsappId,
-
+      if (codigo === "ENVIO_NO_CONFIRMADO") {
+        const mensaje = mensajeEnvioNoConfirmado(tipoWhatsApp);
+        console.log("ERROR ARCHIVO:", codigo);
+        if (wantsInboxJson(req)) {
+          return res.status(502).json({ ok: false, error: mensaje });
+        }
+        return res.send("❌ " + mensaje);
       }
-
-    );
+      if (
+        codigo === "IDENTIDAD_INVALIDA" ||
+        codigo === "CONEXION_AJENA" ||
+        codigo === "MIME_INCOMPATIBLE" ||
+        codigo === "BUCKET_INCORRECTO" ||
+        codigo === "TIPO_INVALIDO"
+      ) {
+        console.log("ERROR ARCHIVO:", codigo);
+        if (wantsInboxJson(req)) {
+          return res.status(400).json({ ok: false, error: "No se pudo guardar el archivo" });
+        }
+        return res.send("❌ No se pudo guardar el archivo");
+      }
+      throw errorSubida;
+    }
 
     return finishInbox(req, res, numero);
 
@@ -1382,3 +1490,5 @@ module.exports = router;
 module.exports.handleInboxResponder = handleInboxResponder;
 module.exports.leerConexionWhatsappId = leerConexionWhatsappId;
 module.exports.responderLimiteInbox = responderLimiteInbox;
+module.exports.subirMediaSalienteInbox = subirMediaSalienteInbox;
+module.exports.subirYEnviarMediaSalienteInbox = subirYEnviarMediaSalienteInbox;
