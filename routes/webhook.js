@@ -48,6 +48,11 @@ const {
 const {
   resolverContenidoUnsupported,
 } = require("../services/whatsappUnsupportedInbound");
+const {
+  idConexionAlmacenEntrante,
+  motivoSinRutaMediaEntrante,
+  rutaMediaEntrante,
+} = require("../services/webhookMediaEntrante");
 const { readTimingFromRow } = require("../services/conexionRespuestaTimingConfig");
 const {
   reclamarMensajeEntrantePorWamid,
@@ -506,7 +511,18 @@ await axios.post(
   }
 );
 
+conexionWhatsappId = conexionWebhook?.id || null;
+const conexionIdAlmacen = idConexionAlmacenEntrante(conexionWebhook);
 let mediaUrlFinal = null;
+
+const hayArchivoEntrante = Boolean(
+  message.audio?.id || message.image?.id || message.document?.id
+);
+if (hayArchivoEntrante && !conexionIdAlmacen && !conexionWebhook?.token) {
+  console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
+    motivo: "conexion_whatsapp_id_ausente",
+  });
+}
 
 if (message.audio && message.audio.id && conexionWebhook?.token) {
 
@@ -529,24 +545,38 @@ if (audioSizeMB > 5) {
     const nombreAudio = Date.now() + "-audio.ogg";
     text = "audio";
 
-    const rutaAudio =
-      `whatsapp/${usuarioIdWebhook}/${nombreAudio}`;
-
-    await axios.post(
-      `${SUPABASE_URL}/storage/v1/object/archivos/${rutaAudio}`,
-      audioData,
-      {
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-          "Content-Type": "audio/ogg",
-          "x-upsert": "true"
-        }
-      }
+    const rutaAudio = rutaMediaEntrante(
+      usuarioIdWebhook,
+      conexionIdAlmacen,
+      nombreAudio
     );
 
-    mediaUrlFinal =
-      `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaAudio}`;
+    if (!rutaAudio) {
+      console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
+        tipo: "audio",
+        motivo: motivoSinRutaMediaEntrante(
+          usuarioIdWebhook,
+          conexionIdAlmacen,
+          nombreAudio
+        ),
+      });
+    } else {
+      await axios.post(
+        `${SUPABASE_URL}/storage/v1/object/archivos/${rutaAudio}`,
+        audioData,
+        {
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+            "Content-Type": "audio/ogg",
+            "x-upsert": "true"
+          }
+        }
+      );
+
+      mediaUrlFinal =
+        `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaAudio}`;
+    }
 
   } catch (error) {
 
@@ -585,24 +615,38 @@ if (message.image && message.image.id && conexionWebhook?.token) {
     const nombreImagen =
       Date.now() + "-imagen.jpg";
 
-    const rutaImagen =
-      `whatsapp/${usuarioIdWebhook}/${nombreImagen}`;
-
-    await axios.post(
-      `${SUPABASE_URL}/storage/v1/object/archivos/${rutaImagen}`,
-      imageData,
-      {
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-          "Content-Type": "image/jpeg",
-          "x-upsert": "true"
-        }
-      }
+    const rutaImagen = rutaMediaEntrante(
+      usuarioIdWebhook,
+      conexionIdAlmacen,
+      nombreImagen
     );
 
-    mediaUrlFinal =
-      `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaImagen}`;
+    if (!rutaImagen) {
+      console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
+        tipo: "imagen",
+        motivo: motivoSinRutaMediaEntrante(
+          usuarioIdWebhook,
+          conexionIdAlmacen,
+          nombreImagen
+        ),
+      });
+    } else {
+      await axios.post(
+        `${SUPABASE_URL}/storage/v1/object/archivos/${rutaImagen}`,
+        imageData,
+        {
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+            "Content-Type": "image/jpeg",
+            "x-upsert": "true"
+          }
+        }
+      );
+
+      mediaUrlFinal =
+        `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaImagen}`;
+    }
 
     text = message.image.caption || "imagen";
 
@@ -646,25 +690,39 @@ if (message.document && message.document.id && conexionWebhook?.token) {
     const nombreDoc =
       Date.now() + "-doc." + extension;
 
-    const rutaDoc =
-      `whatsapp/${usuarioIdWebhook}/${nombreDoc}`;
-
-    await axios.post(
-      `${SUPABASE_URL}/storage/v1/object/archivos/${rutaDoc}`,
-      docData,
-      {
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-          "Content-Type":
-            message.document.mime_type || "application/pdf",
-          "x-upsert": "true"
-        }
-      }
+    const rutaDoc = rutaMediaEntrante(
+      usuarioIdWebhook,
+      conexionIdAlmacen,
+      nombreDoc
     );
 
-    mediaUrlFinal =
-      `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaDoc}`;
+    if (!rutaDoc) {
+      console.log("[WEBHOOK_MEDIA_SIN_CONEXION]", {
+        tipo: "documento",
+        motivo: motivoSinRutaMediaEntrante(
+          usuarioIdWebhook,
+          conexionIdAlmacen,
+          nombreDoc
+        ),
+      });
+    } else {
+      await axios.post(
+        `${SUPABASE_URL}/storage/v1/object/archivos/${rutaDoc}`,
+        docData,
+        {
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${SUPABASE_KEY}`,
+            "Content-Type":
+              message.document.mime_type || "application/pdf",
+            "x-upsert": "true"
+          }
+        }
+      );
+
+      mediaUrlFinal =
+        `${SUPABASE_URL}/storage/v1/object/public/archivos/${rutaDoc}`;
+    }
 
     text =
       message.document.filename || "documento";
@@ -689,8 +747,6 @@ if (message.document && message.document.id && conexionWebhook?.token) {
 if (message.type !== "unsupported") {
   contenidoInbox = text;
 }
-
-conexionWhatsappId = conexionWebhook?.id || null;
 
 const { esPrimerMensaje, motivo: motivoPrimerMensaje } = await calcularEsPrimerMensaje(
   usuarioIdWebhook,
