@@ -1,6 +1,14 @@
 const axios = require("axios");
+const { createHash } = require("crypto");
 const rt = require("./realtimeService");
 const { prepararImagenParaWhatsApp, mimeCompatibleWhatsApp } = require("./imageWhatsAppService");
+const { subirMediaConversacion, LIMITE_BUCKET_BYTES } = require("./conversationsMediaStorage");
+const {
+  LIMITE_VIDEO_BYTES,
+  LIMITE_AUDIO_BYTES,
+  LIMITE_DOCUMENTO_BYTES,
+  TIMEOUT_DESCARGA_MEDIA_MS,
+} = require("./mediaRamLimits");
 const {
   sanitizarUnicodeRoto,
   logEmojiDebug,
@@ -823,6 +831,27 @@ async function registrarMensajeSalienteEnInbox({
   return row;
 }
 
+function informeEntregaRm(opciones, informe, valor) {
+  if (opciones?.informeEntregaRm24h === true) {
+    return { informeEntrega: informe };
+  }
+  return valor;
+}
+
+function falloDeRedSinRespuesta(error) {
+  const codigo = error?.code;
+  if (
+    codigo === "ECONNABORTED" ||
+    codigo === "ETIMEDOUT" ||
+    codigo === "ECONNRESET" ||
+    codigo === "ENOTFOUND" ||
+    codigo === "EAI_AGAIN"
+  ) {
+    return true;
+  }
+  return !error?.response && Boolean(error?.request);
+}
+
 async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
   const opcionesEnvio = await completarOpcionesEnvio(opciones, numero);
 
@@ -834,6 +863,7 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
     text: { body: textoEnvio },
   };
 
+  let wamidAceptado = null;
   try {
     const credenciales = await resolverCredencialesEnvio(opcionesEnvio);
     const {
@@ -864,13 +894,22 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
     );
 
     const meta = respuestaMeta.data;
-    logSegPostMetaFinal(opcionesEnvio, credenciales, meta?.messages?.[0]?.id ?? null);
+    const wamid = meta?.messages?.[0]?.id || null;
+    logSegPostMetaFinal(opcionesEnvio, credenciales, wamid);
+
+    if (meta?.error || !wamid) {
+      return informeEntregaRm(
+        opciones,
+        { resultado: "no_enviado", wamid: null },
+        opciones._soloEnvioMeta ? meta : null
+      );
+    }
+    wamidAceptado = wamid;
 
     if (opciones._soloEnvioMeta) {
-      return meta;
+      return informeEntregaRm(opciones, { resultado: "confirmado_meta", wamid }, meta);
     }
 
-    const wamid = meta?.messages?.[0]?.id || null;
     const usuarioId = opcionesEnvio.usuarioId ?? null;
 
     console.log("[SEGUIMIENTO_INBOX_TRACE]", {
@@ -885,23 +924,8 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
     validarConexionInbox(opcionesEnvio, inbox.conexionWhatsappId);
 
     try {
-      if (usuarioId) {
-        return await registrarMensajeSalienteEnInbox({
-          usuarioId,
-          numero,
-          texto: textoEnvio,
-          wamid,
-          tipo: "texto",
-          conexionWhatsappId: inbox.conexionWhatsappId,
-          origen: inbox.origen,
-          seguimientoId: inbox.seguimientoId,
-          seguimientoV2Id: inbox.seguimientoV2Id,
-          opcionesSeguimiento: opcionesEnvio,
-        });
-      }
-
-      return await registrarMensajeSalienteEnInbox({
-        usuarioId: null,
+      const row = await registrarMensajeSalienteEnInbox({
+        usuarioId: usuarioId || null,
         numero,
         texto: textoEnvio,
         wamid,
@@ -912,6 +936,14 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
         seguimientoV2Id: inbox.seguimientoV2Id,
         opcionesSeguimiento: opcionesEnvio,
       });
+      return informeEntregaRm(
+        opciones,
+        {
+          resultado: row ? "confirmado_meta" : "pendiente_persistencia",
+          wamid: wamidAceptado,
+        },
+        row
+      );
     } catch (supabaseErr) {
       console.log("ERROR ENVIANDO WHATSAPP (SUPABASE mensajes):", {
         code: supabaseErr.response?.data?.code,
@@ -920,6 +952,13 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
         url: supabaseErr.config?.url,
         bodyEnviado: supabaseErr.config?.data,
       });
+      if (wamidAceptado) {
+        return informeEntregaRm(
+          opciones,
+          { resultado: "pendiente_persistencia", wamid: wamidAceptado },
+          null
+        );
+      }
       throw supabaseErr;
     }
   } catch (error) {
@@ -939,10 +978,24 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
         bodyEnviado: error.config?.data,
       }
     );
+    if (wamidAceptado) {
+      return informeEntregaRm(
+        opciones,
+        { resultado: "pendiente_persistencia", wamid: wamidAceptado },
+        null
+      );
+    }
     if (esInboxSeguimientoCualquiera(opciones)) {
       throw error;
     }
-    return null;
+    return informeEntregaRm(
+      opciones,
+      {
+        resultado: falloDeRedSinRespuesta(error) ? "desconocido" : "no_enviado",
+        wamid: null,
+      },
+      null
+    );
   }
 }
 
@@ -1171,6 +1224,307 @@ function enlaceImagenInboxListo(opciones, url, tipo = "image") {
   return extension === ".jpg" || extension === ".jpeg" || extension === ".png";
 }
 
+const CARPETA_COPIA_SALIENTE = {
+  image: "images",
+  video: "videos",
+  audio: "audios",
+  document: "documents",
+};
+
+const TOPE_DESCARGA_IMAGEN = 12 * 1024 * 1024;
+
+const MIME_POR_EXTENSION_COPIA = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+  bmp: "image/bmp",
+  heic: "image/heic",
+  heif: "image/heif",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  "3gp": "video/3gpp",
+  mp3: "audio/mpeg",
+  ogg: "audio/ogg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  txt: "text/plain",
+  csv: "text/csv",
+};
+
+function topeDescargaCopia(tipoApi) {
+  if (tipoApi === "image") return Math.min(TOPE_DESCARGA_IMAGEN, LIMITE_BUCKET_BYTES);
+  if (tipoApi === "video") return Math.min(LIMITE_VIDEO_BYTES, LIMITE_BUCKET_BYTES);
+  if (tipoApi === "audio") return Math.min(LIMITE_AUDIO_BYTES, LIMITE_BUCKET_BYTES);
+  if (tipoApi === "document") return Math.min(LIMITE_DOCUMENTO_BYTES, LIMITE_BUCKET_BYTES);
+  return LIMITE_BUCKET_BYTES;
+}
+
+function identidadCopiaSaliente(usuarioId, conexionId, numero) {
+  const usuario = String(usuarioId || "").trim();
+  const conexion = String(conexionId || "").trim();
+  const telefono = String(numero || "").replace(/\D/g, "");
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(usuario) || usuario.includes("..")) return null;
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(conexion) || conexion.includes("..")) return null;
+  if (!/^\d{8,20}$/.test(telefono)) return null;
+  return { usuarioId: usuario, conexionWhatsappId: conexion, clienteNumero: telefono };
+}
+
+function extensionDeRuta(valor) {
+  const base = String(valor || "").split("/").pop() || "";
+  const punto = base.lastIndexOf(".");
+  if (punto < 1) return "";
+  return base.slice(punto + 1).toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function mimeInferidoPorExtension(tipoApi, url) {
+  const ext = extensionDeRuta(url);
+  if (!ext) return "";
+  if (ext === "webm") {
+    if (tipoApi === "audio") return "audio/webm";
+    if (tipoApi === "video") return "video/webm";
+    return "";
+  }
+  return MIME_POR_EXTENSION_COPIA[ext] || "";
+}
+
+function urlPublicaConversacionReutilizable(url, identidad, carpeta) {
+  let pathname = "";
+  try {
+    const parsed = new URL(String(url || "").trim());
+    if (parsed.protocol !== "https:" || parsed.search) return false;
+    pathname = parsed.pathname;
+  } catch {
+    return false;
+  }
+  const marca = "/storage/v1/object/public/conversations-media/";
+  const idx = pathname.indexOf(marca);
+  if (idx < 0) return false;
+  let partes = [];
+  try {
+    partes = pathname
+      .slice(idx + marca.length)
+      .split("/")
+      .map((parte) => decodeURIComponent(parte));
+  } catch {
+    return false;
+  }
+  if (partes.length !== 6) return false;
+  const [usuario, conexion, numero, tipo, direccion, archivo] = partes;
+  if (usuario !== identidad.usuarioId || conexion !== identidad.conexionWhatsappId) return false;
+  if (numero !== identidad.clienteNumero || tipo !== carpeta || direccion !== "saliente") return false;
+  if (archivo.includes("..") || archivo.includes("/") || archivo.includes("\\")) return false;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{1,8}$/i.test(
+    archivo
+  );
+}
+
+function imagenJpegOPng(url) {
+  const ext = extensionPublicaDeUrl(url);
+  return ext === ".jpg" || ext === ".jpeg" || ext === ".png";
+}
+
+function logFalloCopiaSaliente(err, tipoApi) {
+  console.error("[CONVERSATION_MEDIA_COPY]", {
+    resultado: "original",
+    motivo: err?.codigo || "COPIA_FALLO",
+    tipo: tipoApi,
+    status: err?.status || err?.response?.status || null,
+  });
+}
+
+async function descargarMediaParaCopia(url, maxBytes) {
+  const res = await axios.get(url, {
+    responseType: "arraybuffer",
+    timeout: TIMEOUT_DESCARGA_MEDIA_MS,
+    maxContentLength: maxBytes,
+    maxBodyLength: maxBytes,
+    maxRedirects: 5,
+    validateStatus: (status) => status >= 200 && status < 300,
+  });
+  const buffer = Buffer.isBuffer(res.data) ? res.data : Buffer.from(res.data || []);
+  if (!buffer.length || buffer.length > maxBytes) {
+    const err = new Error("archivo demasiado grande");
+    err.codigo = "ARCHIVO_DEMASIADO_GRANDE";
+    throw err;
+  }
+  const mimetype = String(res.headers?.["content-type"] || res.headers?.["Content-Type"] || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  return { buffer, mimetype };
+}
+
+/**
+ * SHA-256 hex de los bytes tal como se descargaron.
+ * En imágenes es el original, antes de JPEG o PNG.
+ */
+function sha256Contenido(buffer) {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+/**
+ * UUID de la copia automática. No es randomUUID().
+ *
+ * Material UTF-8, separado por saltos de línea, sin URL, nombre, tamaño ni MIME:
+ *   conversations-media
+ *   saliente
+ *   {usuarioId}
+ *   {conexionWhatsappId}
+ *   {clienteNumero}
+ *   {tipoApi}            image | video | audio | document
+ *   {sha256 hex de los bytes originales}
+ *
+ * Se calcula SHA-256 de ese material y se usan los primeros 16 bytes.
+ * El byte 6 queda en versión 4: (b & 0x0f) | 0x40.
+ * El byte 8 queda en la variante RFC 4122: (b & 0x3f) | 0x80.
+ * El resultado se escribe en minúsculas como 8-4-4-4-12.
+ * Esos seis bits dejan de ser parte del hash; la unicidad práctica está en los otros 122.
+ * La misma entrada produce siempre el mismo UUID. Otra conversación produce otro.
+ */
+function uuidCopiaSalienteDeterminista(identidad, tipoApi, hashHex) {
+  const material = [
+    "conversations-media",
+    "saliente",
+    identidad.usuarioId,
+    identidad.conexionWhatsappId,
+    identidad.clienteNumero,
+    tipoApi,
+    String(hashHex || "").toLowerCase(),
+  ].join("\n");
+  const bytes = Buffer.from(createHash("sha256").update(material).digest().subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * Copia saliente hacia conversations-media.
+ * Si no hay UUID inyectado, el nombre sale del hash y de la conversación.
+ * Si falta identidad o falla la copia, devuelve url null y el envío sigue con el original.
+ */
+async function asegurarCopiaSalienteConversacion(params = {}, deps = {}) {
+  const tipoApi = normalizarTipoMediaWhatsApp(params.tipoApi || params.tipo);
+  const carpeta = CARPETA_COPIA_SALIENTE[tipoApi];
+  const url = String(params.url || "").trim();
+  if (!carpeta || !url) return { url: null, imagenLista: false, reutilizada: false };
+
+  const identidad = identidadCopiaSaliente(
+    params.usuarioId,
+    params.conexionWhatsappId,
+    params.clienteNumero
+  );
+  if (!identidad) return { url: null, imagenLista: false, reutilizada: false };
+
+  if (urlPublicaConversacionReutilizable(url, identidad, carpeta)) {
+    return {
+      url,
+      imagenLista: tipoApi === "image" && imagenJpegOPng(url),
+      reutilizada: true,
+    };
+  }
+
+  try {
+    const tope = topeDescargaCopia(tipoApi);
+    const descargar = deps.descargar || descargarMediaParaCopia;
+    const descargado = await descargar(url, tope);
+    let buffer = Buffer.isBuffer(descargado?.buffer)
+      ? descargado.buffer
+      : Buffer.from(descargado?.buffer || []);
+    let mimetype = String(descargado?.mimetype || "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    if (!buffer.length || buffer.length > tope) {
+      const err = new Error("archivo demasiado grande");
+      err.codigo = "ARCHIVO_DEMASIADO_GRANDE";
+      throw err;
+    }
+    if (!mimetype || mimetype === "application/octet-stream") {
+      mimetype = mimeInferidoPorExtension(tipoApi, url);
+    }
+
+    const resumir = deps.sha256Contenido || sha256Contenido;
+    let hashHex = "";
+    try {
+      hashHex = String(resumir(buffer) || "").toLowerCase();
+    } catch (err) {
+      err.codigo = err.codigo || "HASH_FALLO";
+      throw err;
+    }
+    if (!/^[0-9a-f]{64}$/.test(hashHex)) {
+      const err = new Error("hash de contenido no válido");
+      err.codigo = "HASH_FALLO";
+      throw err;
+    }
+
+    if (tipoApi === "image") {
+      const preparar = deps.prepararImagenParaWhatsApp || prepararImagenParaWhatsApp;
+      const preparado = await preparar(buffer, mimetype, extensionDeRuta(url));
+      if (!preparado?.buffer || !mimeCompatibleWhatsApp(preparado.mimetype)) {
+        const err = new Error("imagen no compatible");
+        err.codigo = "MIME_INCOMPATIBLE";
+        throw err;
+      }
+      buffer = preparado.buffer;
+      mimetype = preparado.mimetype;
+    }
+
+    const subir = deps.subirMediaConversacion || subirMediaConversacion;
+    const depsSubida = { ...deps };
+    if (typeof deps.crearUuid !== "function") {
+      const uuid = uuidCopiaSalienteDeterminista(identidad, tipoApi, hashHex);
+      depsSubida.crearUuid = () => uuid;
+      depsSubida.reutilizarSiExiste = true;
+    }
+    const subida = await subir(
+      {
+        buffer,
+        mimetype,
+        tipo: carpeta,
+        direccion: "saliente",
+        usuarioId: identidad.usuarioId,
+        conexionWhatsappId: identidad.conexionWhatsappId,
+        clienteNumero: identidad.clienteNumero,
+        maxBytes: LIMITE_BUCKET_BYTES,
+      },
+      depsSubida
+    );
+    const urlCopia = String(subida?.url || "");
+    if (
+      subida?.bucket !== "conversations-media" ||
+      !urlPublicaConversacionReutilizable(urlCopia, identidad, carpeta)
+    ) {
+      const err = new Error("copia fuera de la ruta de la conversación");
+      err.codigo = "BUCKET_INCORRECTO";
+      throw err;
+    }
+    const reutilizada = subida?.reutilizado === true;
+    console.log("[CONVERSATION_MEDIA_COPY]", {
+      resultado: reutilizada ? "reutilizada" : "creada",
+      tipo: tipoApi,
+    });
+    return {
+      url: urlCopia,
+      imagenLista: tipoApi === "image" && imagenJpegOPng(urlCopia),
+      reutilizada,
+    };
+  } catch (err) {
+    logFalloCopiaSaliente(err, tipoApi);
+    return { url: null, imagenLista: false, reutilizada: false };
+  }
+}
+
 async function elegirUrlImagenEnvio(urlOriginal, opciones = {}, deps = {}) {
   const tipo = deps.tipo || "image";
   if (
@@ -1204,15 +1558,16 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
 
   if (!numeroDestino) {
     console.error("?? N??MERO DESTINO INV?LIDO:", numero);
-    return false;
+    return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
   }
 
   if (!["image", "video", "audio", "document"].includes(tipoApi)) {
     console.error("?? TIPO MEDIA NO SOPORTADO:", tipo);
-    return false;
+    return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
   }
 
   let urlEnvio = urlOriginal;
+  let wamidAceptado = null;
 
   try {
     if (tipoApi === "image") {
@@ -1224,13 +1579,7 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
 
       if (!urlOriginal) {
         console.error("?? IMAGEN SIN URL");
-        return false;
-      }
-
-      urlEnvio = await elegirUrlImagenEnvio(urlOriginal, opcionesEnvio);
-
-      if (urlEnvio !== urlOriginal) {
-        console.log("????? URL FINAL PARA META (JPEG):", urlEnvio);
+        return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
       }
     } else {
       console.log("???? ENVIANDO MEDIA A META:", {
@@ -1242,9 +1591,8 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
 
       if (!urlOriginal || !esUrlPublicaHttps(urlOriginal)) {
         console.error("?? MEDIA URL INV?LIDA:", urlOriginal);
-        return false;
+        return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
       }
-      urlEnvio = urlOriginal;
     }
 
     const credenciales = await resolverCredencialesWhatsApp(opcionesEnvio);
@@ -1260,7 +1608,51 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
 
     if (!tokenEnviar || !phoneIdEnviar) {
       console.error("?? FALTAN CREDENCIALES WHATSAPP (token o phone_id)");
-      return false;
+      return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
+    }
+
+    logMetaSendFinal(opcionesEnvio, numeroDestino, phoneIdEnviar);
+    await aplicarGuardVentana24hPreMeta(
+      opcionesEnvio,
+      numeroDestino,
+      inbox.conexionWhatsappId
+    );
+
+    const omitirCopia = opcionesEnvio.omitirCopiaSaliente === true;
+    const conexionCopia = inbox.conexionWhatsappId || resolvedConexionWhatsappId;
+    const copia = omitirCopia
+      ? { url: null, imagenLista: false, reutilizada: false }
+      : await asegurarCopiaSalienteConversacion({
+          url: urlOriginal,
+          tipoApi,
+          usuarioId: opcionesEnvio.usuarioId,
+          conexionWhatsappId: conexionCopia,
+          clienteNumero: numeroDestino,
+        });
+    const identidadEnvio = identidadCopiaSaliente(
+      opcionesEnvio.usuarioId,
+      conexionCopia,
+      numeroDestino
+    );
+    const copiaUsable = Boolean(copia.url) && (tipoApi !== "image" || copia.imagenLista);
+    if (copiaUsable) {
+      urlEnvio = copia.url;
+    } else if (
+      omitirCopia &&
+      tipoApi === "image" &&
+      identidadEnvio &&
+      urlPublicaConversacionReutilizable(urlOriginal, identidadEnvio, "images") &&
+      imagenJpegOPng(urlOriginal)
+    ) {
+      urlEnvio = urlOriginal;
+    } else if (tipoApi === "image" && (omitirCopia || copia.url)) {
+      urlEnvio = await elegirUrlImagenEnvio(urlOriginal, opcionesEnvio);
+      if (urlEnvio !== urlOriginal) {
+        console.log("????? URL FINAL PARA META (JPEG):", urlEnvio);
+      }
+    } else {
+      // La descarga, conversión o subida de la copia falló: Meta recibe la URL original.
+      urlEnvio = urlOriginal;
     }
 
     const payload = construirPayloadMediaWhatsApp(
@@ -1273,15 +1665,8 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
 
     if (!payload) {
       console.error("?? NO SE PUDO CONSTRUIR PAYLOAD MEDIA:", tipoApi);
-      return false;
+      return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
     }
-
-    logMetaSendFinal(opcionesEnvio, numeroDestino, phoneIdEnviar);
-    await aplicarGuardVentana24hPreMeta(
-      opcionesEnvio,
-      numeroDestino,
-      inbox.conexionWhatsappId
-    );
 
     const respuestaMeta = await axios.post(
       `https://graph.facebook.com/v19.0/${phoneIdEnviar}/messages`,
@@ -1312,15 +1697,16 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
       } else {
         console.error("?? ERROR META MEDIA:", respuestaMeta.data.error);
       }
-      return false;
+      return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
     }
 
     const whatsappMessageId = respuestaMeta.data?.messages?.[0]?.id || null;
 
     if (!whatsappMessageId) {
       console.error("?? META NO DEVOLVI?? message_id ??? NO se guarda en bandeja:", respuestaMeta.data);
-      return false;
+      return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
     }
+    wamidAceptado = whatsappMessageId;
 
     console.log("??? message_id Meta:", whatsappMessageId);
 
@@ -1358,7 +1744,11 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
       usuario_id: opcionesEnvio.usuarioId,
     });
     if (!guardMedia.ok) {
-      return false;
+      return informeEntregaRm(
+        opciones,
+        { resultado: "pendiente_persistencia", wamid: wamidAceptado },
+        false
+      );
     }
 
     validarConexionInbox(opcionesEnvio, inbox.conexionWhatsappId);
@@ -1402,7 +1792,14 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
       });
     }
 
-    return row;
+    return informeEntregaRm(
+      opciones,
+      {
+        resultado: row ? "confirmado_meta" : "pendiente_persistencia",
+        wamid: wamidAceptado,
+      },
+      row
+    );
   } catch (error) {
     if (esSeguimientoBlockedError(error) || esWa24hGuardBlockError(error)) {
       throw error;
@@ -1412,10 +1809,24 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
     } else {
       console.error("?? ERROR META MEDIA:", error.response?.data || error.message);
     }
+    if (wamidAceptado) {
+      return informeEntregaRm(
+        opciones,
+        { resultado: "pendiente_persistencia", wamid: wamidAceptado },
+        false
+      );
+    }
     if (esInboxSeguimientoCualquiera(opciones)) {
       throw error;
     }
-    return false;
+    return informeEntregaRm(
+      opciones,
+      {
+        resultado: falloDeRedSinRespuesta(error) ? "desconocido" : "no_enviado",
+        wamid: null,
+      },
+      false
+    );
   }
 }
 
@@ -1573,4 +1984,8 @@ module.exports = {
   enlaceImagenSeguimientoV2Listo,
   enlaceImagenInboxListo,
   elegirUrlImagenEnvio,
+  asegurarCopiaSalienteConversacion,
+  sha256Contenido,
+  uuidCopiaSalienteDeterminista,
+  urlPublicaConversacionReutilizable,
 };

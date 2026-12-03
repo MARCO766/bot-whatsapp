@@ -45,6 +45,8 @@ const MIME_EXT = {
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
   "application/vnd.ms-excel": "xls",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
   "text/plain": "txt",
   "text/csv": "csv",
 };
@@ -80,6 +82,8 @@ const MIME_POR_TIPO = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.ms-excel",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "text/plain",
     "text/csv",
   ],
@@ -236,7 +240,24 @@ async function subirMediaConversacion(pedido = {}, deps = {}) {
         "BUCKET_AUSENTE"
       );
     }
-    const err = errorMedia("Error subiendo archivo de la conversación", uploadErr.response?.status || 500, "UPLOAD_FALLO");
+    const status = Number(uploadErr?.response?.status || uploadErr?.status);
+    if (deps.reutilizarSiExiste === true && status === 409) {
+      return {
+        ok: true,
+        ruta: destino.ruta,
+        url: urlPublicaConversacionMedia(destino.ruta, supabaseUrl),
+        tipo: destino.tipo,
+        mimetype: destino.mimetype,
+        direccion: destino.direccion,
+        bucket: BUCKET,
+        reutilizado: true,
+      };
+    }
+    const err = errorMedia(
+      "Error subiendo archivo de la conversación",
+      Number.isInteger(status) && status > 0 ? status : 500,
+      "UPLOAD_FALLO"
+    );
     err.publico = false;
     err.detalle = mensajeErrorSupabase(uploadErr);
     throw err;
