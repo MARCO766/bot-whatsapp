@@ -69,6 +69,173 @@ function toNumber(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+const PROMPT_LECTOR_PAGO_BASE = [
+  "Extrae SOLO este JSON del comprobante de pago.",
+  "Sin markdown y sin explicaciones.",
+  'Formato exacto: {"monto":29,"moneda":"bs","nombre":"Marco Antonio Arias Perez"}',
+  "Si falta un dato devuelve null en ese campo.",
+].join("\n");
+
+const PROMPT_LECTOR_PAGO_MEXICO = [
+  "",
+  "CONTEXTO DE PAÍS: México.",
+  'Si el monto muestra solo el símbolo "$" y no hay código de otra moneda, devuelve moneda "MXN".',
+  'Ejemplo: "$29.00" → {"monto":29,"moneda":"MXN"}.',
+  'Ejemplo: "$1,500.00" → {"monto":1500,"moneda":"MXN"}. La coma es separador de miles.',
+  "Si aparece USD, US$ u otra moneda explícita, consérvala. No la conviertas a MXN.",
+].join("\n");
+
+function leerPaisConfig(raw) {
+  if (raw == null) return null;
+  if (typeof raw === "string") {
+    const s = raw.trim();
+    return s || null;
+  }
+  if (typeof raw === "object") return raw;
+  return null;
+}
+
+function esPaisMexico(pais) {
+  const valor = leerPaisConfig(pais);
+  if (!valor) return false;
+  if (typeof valor === "string") {
+    const n = normalizeText(valor);
+    return n === "mx" || n === "mexico" || n === "mex";
+  }
+  const mode = normalizeText(valor.mode || "");
+  if (mode === "all") return false;
+  const code = String(valor.code || valor.codigo || "")
+    .trim()
+    .toUpperCase();
+  if (code === "MX") return true;
+  return normalizeText(valor.name || valor.nombre || "") === "mexico";
+}
+
+function textoMonedaCrudo(lectura) {
+  const moneda = lectura?.moneda == null ? "" : String(lectura.moneda);
+  const monto = typeof lectura?.monto === "string" ? lectura.monto : "";
+  return `${moneda} ${monto}`.trim();
+}
+
+function tieneOtraMonedaExplicita(lectura) {
+  const t = normalizeText(textoMonedaCrudo(lectura));
+  if (!t) return false;
+  if (/u\s*s\s*\$|u\s*\$\s*s/.test(t)) return true;
+  return /\b(usd|eur|euro|euros|ars|bob|bs|clp|cop|pen|gtq|dop|crc|pyg|uyu|ves|brl|cad|gbp|dolar|dolares|dollar|dollars|boliviano|bolivianos)\b/.test(
+    t
+  ) || /\bpeso argentino\b|\bpesos argentinos\b|\bargentin/.test(t);
+}
+
+function tieneMxnExplicito(lectura) {
+  const t = normalizeText(textoMonedaCrudo(lectura));
+  if (!t || t === "$") return false;
+  return esAliasMxn(t);
+}
+
+function esAliasMxn(valor) {
+  const t = normalizeText(valor);
+  if (!t || t === "$") return t === "$";
+  if (/\bmxn\b/.test(t)) return true;
+  if (/pesos?\s+mexicanos?/.test(t)) return true;
+  if (/moneda\s+nacional/.test(t)) return true;
+  return /(^|[^a-z])m\.n\.?([^a-z]|$)/.test(t);
+}
+
+function canonMonedaMexico(valor) {
+  const t = normalizeText(valor);
+  if (!t) return "";
+  if (tieneOtraMonedaExplicita({ moneda: valor, monto: "" })) return t;
+  if (esAliasMxn(t)) return "mxn";
+  return t;
+}
+
+function tieneSimboloDolar(lectura) {
+  const moneda = lectura?.moneda == null ? "" : String(lectura.moneda);
+  const monto = typeof lectura?.monto === "string" ? lectura.monto : "";
+  return moneda.includes("$") || monto.includes("$");
+}
+
+function parteEnteraValidaMexico(entero) {
+  if (entero === "") return true;
+  if (!entero.includes(",")) return /^\d+$/.test(entero);
+  return /^\d{1,3}(,\d{3})+$/.test(entero);
+}
+
+/**
+ * Montos de comprobantes mexicanos. La coma puede ser miles; el punto es decimal.
+ * Tres cifras tras el punto no son miles. Formato ambiguo → 0.
+ * Solo se usa cuando el país es México.
+ */
+function toNumberFormatoMexico(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  const crudo = String(value ?? "").trim();
+  if (!crudo) return 0;
+  const soloNum = crudo.replace(/[^\d.,-]/g, "");
+  const neg = /^-/.test(soloNum);
+  const s = soloNum.replace(/-/g, "");
+  if (!s || !/\d/.test(s)) return 0;
+  if ((s.match(/\./g) || []).length > 1) return 0;
+
+  let normalized;
+  if (s.includes(".")) {
+    const idx = s.indexOf(".");
+    const entero = s.slice(0, idx);
+    const decimal = s.slice(idx + 1);
+    if (!decimal || decimal.includes(",") || !/^\d+$/.test(decimal)) return 0;
+    if (!parteEnteraValidaMexico(entero)) return 0;
+    normalized = `${(entero || "0").replace(/,/g, "")}.${decimal}`;
+  } else if (s.includes(",")) {
+    if (!/^\d{1,3}(,\d{3})+$/.test(s)) return 0;
+    normalized = s.replace(/,/g, "");
+  } else {
+    normalized = s;
+  }
+
+  const n = Number(normalized);
+  if (!Number.isFinite(n)) return 0;
+  return neg ? -Math.abs(n) : n;
+}
+
+/**
+ * México: `$` sin código, o MXN explícito, se lee como MXN.
+ * USD, US$ u otra moneda explícita no se convierten.
+ * Devuelve null si no corresponde inferir (el llamador conserva el parseo anterior).
+ */
+function interpretarLecturaMexico(lectura) {
+  if (!lectura || tieneOtraMonedaExplicita(lectura)) return null;
+  const dolar = tieneSimboloDolar(lectura);
+  const mxn = tieneMxnExplicito(lectura);
+  if (!dolar && !mxn) return null;
+  const monto = toNumberFormatoMexico(lectura.monto);
+  return {
+    monto: monto > 0 ? monto : 0,
+    moneda: "mxn",
+    nombre: String(lectura.nombre || "").trim(),
+    monedaInferida: dolar && !mxn,
+  };
+}
+
+function lecturaLegacy(parsed) {
+  return {
+    monto: toNumber(parsed?.monto, 0),
+    moneda: String(parsed?.moneda || "").trim().toLowerCase(),
+    nombre: String(parsed?.nombre || "").trim(),
+  };
+}
+
+function prepararLecturaLector(parsed, pais) {
+  if (esPaisMexico(pais)) {
+    const interpretada = interpretarLecturaMexico(parsed);
+    if (interpretada) return interpretada;
+  }
+  return lecturaLegacy(parsed);
+}
+
+function construirPromptLectorPago(pais) {
+  if (!esPaisMexico(pais)) return PROMPT_LECTOR_PAGO_BASE;
+  return PROMPT_LECTOR_PAGO_BASE + PROMPT_LECTOR_PAGO_MEXICO;
+}
+
 function normalizeText(value) {
   return String(value || "")
     .toLowerCase()
@@ -252,6 +419,15 @@ function parseNodoConfig(nodo) {
       ""
   ).trim();
 
+  const pais = leerPaisConfig(
+    data.pais ??
+      data.country ??
+      data.pais_configurado ??
+      parsedHtmlConfig.pais ??
+      parsedHtmlConfig.country ??
+      parsedHtmlConfig.pais_configurado
+  );
+
   return {
     montoEsperado,
     monedaEsperada,
@@ -262,6 +438,7 @@ function parseNodoConfig(nodo) {
     mensajeInvalido,
     productoTexto,
     productoUrl,
+    pais,
   };
 }
 
@@ -568,17 +745,16 @@ async function resolverFuenteImagenComprobante({
   };
 }
 
-async function analizarComprobanteConVision({ imageDataUrl, imagePublicUrl }) {
+async function analizarComprobanteConVision({
+  imageDataUrl,
+  imagePublicUrl,
+  pais = null,
+}) {
   if (!OPENAI_API_KEY) throw new Error("OPENAI_API_KEY no configurada");
   if (!imageDataUrl && !imagePublicUrl) throw new Error("Imagen no disponible");
 
   const imageUrl = imageDataUrl || imagePublicUrl;
-  const prompt = [
-    "Extrae SOLO este JSON del comprobante de pago.",
-    "Sin markdown y sin explicaciones.",
-    'Formato exacto: {"monto":29,"moneda":"bs","nombre":"Marco Antonio Arias Perez"}',
-    "Si falta un dato devuelve null en ese campo.",
-  ].join("\n");
+  const prompt = construirPromptLectorPago(pais);
 
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
@@ -611,14 +787,75 @@ async function analizarComprobanteConVision({ imageDataUrl, imagePublicUrl }) {
   const parsed = extractJson(content);
   if (!parsed) throw new Error("No se pudo extraer JSON del comprobante");
 
-  return {
-    monto: toNumber(parsed.monto, 0),
-    moneda: String(parsed.moneda || "").trim().toLowerCase(),
-    nombre: String(parsed.nombre || "").trim(),
-  };
+  const lectura = prepararLecturaLector(parsed, pais);
+  if (lectura.monedaInferida) {
+    console.log("[LECTOR_PAGO_V1] simbolo $ interpretado como MXN", {
+      monto: lectura.monto,
+    });
+  }
+  return lectura;
 }
 
-function compararPago(estado, lectura) {
+function leerDatosFlujo(flujo) {
+  let datos = flujo?.data ?? flujo?.datos ?? null;
+  if (typeof datos === "string") {
+    try {
+      datos = JSON.parse(datos);
+    } catch (err) {
+      return null;
+    }
+  }
+  if (!datos || typeof datos !== "object") return null;
+  return datos;
+}
+
+async function obtenerPaisConfiguradoLector(estado) {
+  const directo = leerPaisConfig(
+    estado?.pais ?? estado?.country ?? estado?.pais_configurado
+  );
+  if (directo) return directo;
+
+  const flujoId = String(estado?.flujo_id || "").trim();
+  if (!flujoId || esFlujoIdRemarketing(flujoId)) return null;
+  if (!SUPABASE_URL || !SUPABASE_KEY || !estado?.usuario_id) return null;
+
+  try {
+    const res = await axios.get(
+      `${SUPABASE_URL}/rest/v1/flujos_builder?id=eq.${encodeURIComponent(
+        flujoId
+      )}&usuario_id=eq.${encodeURIComponent(estado.usuario_id)}&select=data&limit=1`,
+      { headers: supabaseHeaders() }
+    );
+    const datos = leerDatosFlujo(res.data?.[0]);
+    if (!datos) return null;
+
+    const nodos = Array.isArray(datos.nodos) ? datos.nodos : [];
+    const nodo = nodos.find(
+      (n) => String(n?.id || "") === String(estado?.nodo_id || "")
+    );
+    if (nodo) {
+      const cfg = parseNodoConfig(nodo);
+      if (cfg.pais) return cfg.pais;
+    }
+
+    return leerPaisConfig(datos.macbot_meta?.country);
+  } catch (err) {
+    console.log(
+      "[LECTOR_PAGO_V1] pais configurado no disponible:",
+      err.response?.data?.message || err.message
+    );
+    return null;
+  }
+}
+
+function monedasIguales(esperada, leida, pais) {
+  if (esPaisMexico(pais)) {
+    return canonMonedaMexico(esperada) === canonMonedaMexico(leida);
+  }
+  return normalizeText(esperada) === normalizeText(leida);
+}
+
+function compararPago(estado, lectura, pais) {
   const esperadoMonto = toNumber(estado.monto_esperado, 0);
   const tolerancia = toNumber(estado.tolerancia, 0.01);
   const esperadoMoneda = String(estado.moneda_esperada || "").trim().toLowerCase();
@@ -626,7 +863,7 @@ function compararPago(estado, lectura) {
 
   const montoOk = Math.abs(toNumber(lectura.monto, 0) - esperadoMonto) <= tolerancia;
   const monedaOk = esperadoMoneda
-    ? normalizeText(lectura.moneda) === normalizeText(esperadoMoneda)
+    ? monedasIguales(esperadoMoneda, lectura.moneda, pais)
     : true;
 
   const nombreOk = esperadoNombre
@@ -698,13 +935,15 @@ async function procesarImagenLectorPago({
       imageMetaId,
       metaToken,
     });
+    const pais = await obtenerPaisConfiguradoLector(estado);
     const lectura = await analizarComprobanteConVision({
       imageDataUrl: fuente.imageDataUrl,
       imagePublicUrl: fuente.imagePublicUrl,
+      pais,
     });
 
     const confianzaOk = tieneConfianzaSuficiente(lectura);
-    const comparacion = compararPago(estado, lectura);
+    const comparacion = compararPago(estado, lectura, pais);
     const pagoValido = confianzaOk && comparacion.valido;
 
     if (!pagoValido) {
@@ -971,4 +1210,9 @@ module.exports = {
   procesarImagenLectorPago,
   cancelarEsperaLectorPagoPorResetbot,
   resolverFuenteImagenComprobante,
+  prepararLecturaLector,
+  compararPago,
+  esPaisMexico,
+  construirPromptLectorPago,
+  PROMPT_LECTOR_PAGO_BASE,
 };
