@@ -815,6 +815,18 @@ async function ejecutarContenidoNodo(
   }
 }
 
+function copiarPaisDelFlujo(flujoData) {
+  const meta =
+    flujoData && typeof flujoData.macbot_meta === "object"
+      ? flujoData.macbot_meta
+      : null;
+  const country = meta ? meta.country : null;
+  if (!country || typeof country !== "object" || Array.isArray(country)) {
+    return null;
+  }
+  return { ...country };
+}
+
 async function ejecutarFlujo(
   numero,
   flujoData,
@@ -1510,6 +1522,7 @@ async function ejecutarFlujo(
             usuarioId,
             nodoId,
             ...mediaOptsAgent,
+            paisFlujo: copiarPaisDelFlujo(flujoData),
           }
         );
         logChatHistorySource("flowService_despues_openai_agent", flowContext.chat_history);

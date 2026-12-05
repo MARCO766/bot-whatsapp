@@ -1509,6 +1509,12 @@ async function resolverPaymentReaderOpenAI(
 
   const nombresReferencia =
     recolectarNombresReferenciaPayment(rutasPaymentReader);
+  const paisFlujo =
+    opts.paisFlujo &&
+    typeof opts.paisFlujo === "object" &&
+    !Array.isArray(opts.paisFlujo)
+      ? opts.paisFlujo
+      : null;
 
   let ocrResult;
   try {
@@ -1519,6 +1525,7 @@ async function resolverPaymentReaderOpenAI(
       messageType: opts.messageType || mediaEntrante?.messageType || null,
       nombresReferencia,
       diagCorrId: corrId,
+      pais: paisFlujo,
     });
   } catch (error) {
     setPaymentReaderStatus(usuarioId, conexionWhatsappId, numero, "waiting");
@@ -1543,7 +1550,8 @@ async function resolverPaymentReaderOpenAI(
   const ganadora = evaluarRutasPaymentReaderContraLectura(
     rutasPaymentReader,
     ocrResult.lectura,
-    { corrId }
+    { corrId },
+    paisFlujo
   );
 
   if (ganadora) {

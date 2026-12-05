@@ -191,12 +191,58 @@ function normalizarMonedaCanon(moneda) {
   return raw;
 }
 
-function compararMonedaFlexible(esperada, leida) {
+/**
+ * País del flujo (macbot_meta.country). Solo México activa la lectura de "$" como MXN.
+ * mode "all", otro país o país ausente no activan la regla.
+ */
+function esPaisMexico(pais) {
+  if (!pais || typeof pais !== "object" || Array.isArray(pais)) return false;
+  if (normalizeText(pais.mode || "") === "all") return false;
+  const code = String(pais.code || "")
+    .trim()
+    .toUpperCase();
+  if (code === "MX") return true;
+  return normalizeText(pais.name || "") === "mexico";
+}
+
+function contieneMonedaExplicitaNoMexicana(moneda) {
+  const t = normalizeText(moneda);
+  if (!t) return false;
+  if (/u\s*\$\s*s|u\s*s\s*\$/.test(t)) return true;
+  return /\b(usd|eur|euro|euros|ars|bob|bs|bolivianos?|dolares?|dolar)\b/.test(t)
+    || /pesos?\s+argentinos?/.test(t);
+}
+
+function esAliasPesoMexicano(moneda) {
+  const t = normalizeText(moneda);
+  if (!t || contieneMonedaExplicitaNoMexicana(t)) return false;
+  const compacto = t.replace(/\./g, "").replace(/\s+/g, "");
+  if (compacto === MONEDA_SIMBOLO_DOLAR || compacto === "mn" || compacto === "mxn") {
+    return true;
+  }
+  return /^pesos?\s+mexicanos?$/.test(t) || /^moneda\s+nacional$/.test(t);
+}
+
+/** Solo se usa cuando el país del flujo es México. */
+function canonMonedaMexico(moneda) {
+  if (contieneMonedaExplicitaNoMexicana(moneda)) return normalizarMonedaCanon(moneda);
+  if (esAliasPesoMexicano(moneda)) return "mxn";
+  return normalizarMonedaCanon(moneda);
+}
+
+function compararMonedaFlexible(esperada, leida, pais = null) {
   const esp = String(esperada || "").trim();
   if (!esp) return true;
 
   const lec = String(leida || "").trim();
   if (!lec) return false;
+
+  if (esPaisMexico(pais)) {
+    const espCanon = canonMonedaMexico(esp);
+    const lecCanon = canonMonedaMexico(lec);
+    if (espCanon && lecCanon && espCanon === lecCanon) return true;
+    return normalizeText(esp) === normalizeText(lec);
+  }
 
   const espCanon = normalizarMonedaCanon(esp);
   const lecCanon = normalizarMonedaCanon(lec);
@@ -399,12 +445,31 @@ const PROMPT_COMPROBANTE_VISION_BASE = [
   "nombre: null solo si no es posible identificar ningún destinatario o beneficiario.",
 ].join("\n");
 
+const PROMPT_COMPROBANTE_VISION_MEXICO = [
+  "",
+  "MONEDA EN MÉXICO:",
+  "- El país configurado en el flujo tiene prioridad sobre las reglas generales de interpretación de monedas.",
+  '- Si el país del flujo es México y el comprobante muestra "$" sin otra moneda explícita, devuelve "MXN".',
+  '- No interpretes ese símbolo "$" como "ARS" por las instrucciones generales del prompt.',
+  '- Si aparece M.N., Moneda nacional, Peso mexicano o Pesos mexicanos, devuelve "MXN".',
+  '- Si aparece US$, USD, BOB, Bs, ARS, EUR u otra moneda explícita, conserva esa moneda. No la conviertas a MXN.',
+  "- No inventes una moneda cuando la evidencia del comprobante no permita identificarla.",
+  "- No confundas dólares estadounidenses con pesos mexicanos.",
+].join("\n");
+
 /**
  * Prompt Vision. Sin referencias → prompt base (monto/moneda sin cambios de reglas).
  * Con referencias → bloque adicional de búsqueda; no fuerza coincidencia.
+ * Con país México → bloque adicional de moneda. El prompt base no cambia.
  */
-function construirPromptComprobanteVision(nombresReferencia = []) {
+function construirPromptComprobanteVision(nombresReferencia = [], pais = null) {
   const refs = normalizarListaNombresReferencia(nombresReferencia);
+  const promptBase = armarPromptComprobanteVision(refs);
+  if (!esPaisMexico(pais)) return promptBase;
+  return promptBase + PROMPT_COMPROBANTE_VISION_MEXICO;
+}
+
+function armarPromptComprobanteVision(refs) {
   if (!refs.length) return PROMPT_COMPROBANTE_VISION_BASE;
 
   const lista = refs.map((n) => `- "${n}"`).join("\n");
@@ -444,13 +509,14 @@ async function analizarComprobanteConVision({
   imageDataUrl,
   imagePublicUrl,
   nombresReferencia = [],
+  pais = null,
 } = {}) {
   if (!OPENAI_API_KEY) throw new Error("OPENAI_API_KEY no configurada");
   if (!imageDataUrl && !imagePublicUrl) throw new Error("Imagen no disponible");
 
   const imageUrl = imageDataUrl || imagePublicUrl;
   const refs = normalizarListaNombresReferencia(nombresReferencia);
-  const prompt = construirPromptComprobanteVision(refs);
+  const prompt = construirPromptComprobanteVision(refs, pais);
 
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
@@ -513,7 +579,7 @@ function calcularEspecificidadRuta(esperado, comparacion) {
   return 0;
 }
 
-function compararPagoOpenAI(esperado, lectura) {
+function compararPagoOpenAI(esperado, lectura, pais = null) {
   const montoLeido = toNumber(lectura?.monto, 0);
   if (!lectura || montoLeido <= 0) {
     return {
@@ -541,7 +607,11 @@ function compararPagoOpenAI(esperado, lectura) {
     };
   }
 
-  const monedaOk = compararMonedaFlexible(esperado.monedaEsperada, lectura.moneda);
+  const monedaOk = compararMonedaFlexible(
+    esperado.monedaEsperada,
+    lectura.moneda,
+    pais
+  );
   if (!monedaOk) {
     return {
       valido: false,
@@ -581,6 +651,7 @@ async function extraerLecturaComprobanteOpenAI({
   messageType = null,
   nombresReferencia = [],
   diagCorrId = null,
+  pais = null,
 } = {}) {
   const refs = normalizarListaNombresReferencia(nombresReferencia);
   const corr =
@@ -672,6 +743,7 @@ async function extraerLecturaComprobanteOpenAI({
     lectura = await analizarComprobanteConVision({
       imagePublicUrl: imageUrl,
       nombresReferencia: refs,
+      pais,
     });
     const lecturaFmt = formatearLecturaSalida(lectura);
     console.log(
@@ -721,6 +793,7 @@ async function validarComprobanteOpenAI({
   filename = null,
   messageType = null,
   payment = {},
+  pais = null,
 } = {}) {
   const esperado = normalizarPaymentEsperado(payment);
   const nombresReferencia = esperado.nombreEsperado
@@ -733,6 +806,7 @@ async function validarComprobanteOpenAI({
     filename,
     messageType,
     nombresReferencia,
+    pais,
   });
 
   if (!ocr.valido || !ocr.lectura) {
@@ -744,7 +818,7 @@ async function validarComprobanteOpenAI({
     };
   }
 
-  const comparacion = compararPagoOpenAI(esperado, ocr.lectura);
+  const comparacion = compararPagoOpenAI(esperado, ocr.lectura, pais);
   console.log(
     "[OPENAI_PAYMENT_READER_VALIDATION]",
     JSON.stringify({
@@ -779,7 +853,8 @@ async function validarComprobanteOpenAI({
 function evaluarRutasPaymentReaderContraLectura(
   rutasPaymentReader,
   lectura,
-  diag = {}
+  diag = {},
+  pais = null
 ) {
   const candidatos = [];
   const corr =
@@ -790,7 +865,7 @@ function evaluarRutasPaymentReaderContraLectura(
 
   rutasPaymentReader.forEach((route, orden) => {
     const esperado = normalizarPaymentEsperado(route.payment);
-    const comparacion = compararPagoOpenAI(esperado, lectura);
+    const comparacion = compararPagoOpenAI(esperado, lectura, pais);
     const especificidad = calcularEspecificidadRuta(esperado, comparacion);
     const nombreRequerido = !!String(esperado.nombreEsperado || "").trim();
     const nombreEsperado = resumenNombreParaLog(esperado.nombreEsperado);
@@ -856,6 +931,7 @@ module.exports = {
   evaluarRutasPaymentReaderContraLectura,
   compararMonedaFlexible,
   compararNombreFlexible,
+  esPaisMexico,
   normalizarPaymentEsperado,
   normalizarModoMonto,
   normalizarMonedaCanon,
