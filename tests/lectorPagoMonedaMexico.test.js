@@ -125,6 +125,83 @@ function pagoMexico(monto, moneda, extra) {
 }
 
 {
+  const mx = prepararLecturaLector(
+    { monto: 29, moneda: "", monto_texto: "$29.00", nombre: "Ana" },
+    MEXICO
+  );
+  assertMonto(mx.monto, 29, "MX monto_texto $29.00 conserva el monto");
+  assert.strictEqual(mx.moneda, "mxn");
+  assert.strictEqual(mx.monto_texto, "$29.00");
+  assert.strictEqual(mx.monedaInferida, true);
+  assert.strictEqual(pagoMexico(29, "MXN", { lectura: mx }).valido, true);
+}
+
+{
+  const mxn = prepararLecturaLector(
+    { monto: 29, moneda: "MXN", monto_texto: "$29.00" },
+    MEXICO
+  );
+  assertMonto(mxn.monto, 29, "MX moneda MXN con monto numérico");
+  assert.strictEqual(mxn.moneda, "mxn");
+  assert.strictEqual(mxn.monto_texto, "$29.00");
+  assert.strictEqual(pagoMexico(29, "MXN", { lectura: mxn }).valido, true);
+}
+
+{
+  const mn = prepararLecturaLector({ monto: 29, moneda: "M.N." }, MEXICO);
+  assertMonto(mn.monto, 29, "MX M.N. con monto numérico");
+  assert.strictEqual(mn.moneda, "mxn");
+  assert.strictEqual(pagoMexico(29, "MXN", { lectura: mn }).valido, true);
+}
+
+{
+  const usd = prepararLecturaLector(
+    { monto: 29, moneda: "USD", monto_texto: "$29.00" },
+    MEXICO
+  );
+  assert.strictEqual(usd.moneda, "usd");
+  assert.strictEqual(usd.monto_texto, "$29.00");
+  assert.strictEqual(pagoMexico(29, "MXN", { lectura: usd }).valido, false, "USD no se vuelve MXN");
+}
+
+{
+  const usTexto = prepararLecturaLector(
+    { monto: 29, moneda: "", monto_texto: "US$29.00" },
+    MEXICO
+  );
+  assert.notStrictEqual(usTexto.moneda, "mxn");
+  assert.strictEqual(usTexto.moneda, "");
+  assert.strictEqual(usTexto.monto_texto, "US$29.00");
+  assert.strictEqual(pagoMexico(29, "MXN", { lectura: usTexto }).valido, false);
+}
+
+{
+  const bs = prepararLecturaLector(
+    { monto: 29, moneda: "Bs", monto_texto: "$29.00" },
+    MEXICO
+  );
+  assert.strictEqual(bs.moneda, "bs");
+  assert.notStrictEqual(bs.moneda, "mxn");
+  assert.strictEqual(pagoMexico(29, "MXN", { lectura: bs }).valido, false, "Bs no se vuelve MXN");
+}
+
+{
+  const vacio = prepararLecturaLector({ monto: 29, moneda: null, nombre: "Ana" }, MEXICO);
+  assertMonto(vacio.monto, 29, "MX sin evidencia conserva el monto");
+  assert.strictEqual(vacio.moneda, "");
+  assert.strictEqual(vacio.monto_texto, "");
+  assert.strictEqual(vacio.monedaInferida, undefined);
+  assert.strictEqual(pagoMexico(29, "MXN", { lectura: vacio }).valido, false);
+}
+
+{
+  const antiguo = prepararLecturaLector({ monto: "$29.00", moneda: null }, MEXICO);
+  assert.strictEqual(antiguo.monto_texto, "");
+  assert.strictEqual(antiguo.moneda, "mxn");
+  assertMonto(antiguo.monto, 29, "respuesta antigua sin monto_texto");
+}
+
+{
   const mx = prepararLecturaLector({ monto: "29.00", moneda: "MXN" }, MEXICO);
   assertMonto(mx.monto, 29, "MX 29.00 MXN monto");
   assert.strictEqual(mx.moneda, "mxn");
@@ -207,6 +284,8 @@ for (const pais of [BOLIVIA, ARGENTINA, CHILE, TODOS, "Bolivia", null]) {
   igualLegacy({ monto: "29.00", moneda: "M.N." }, pais);
   igualLegacy({ monto: 12, moneda: "Bs" }, pais);
   igualLegacy({ monto: "US$29.00", moneda: "USD" }, pais);
+  igualLegacy({ monto: 29, moneda: "", monto_texto: "$29.00" }, pais);
+  igualLegacy({ monto: 29, moneda: null }, pais);
 }
 
 {
@@ -242,14 +321,30 @@ for (const pais of [BOLIVIA, ARGENTINA, CHILE, TODOS, "Bolivia", null]) {
     dolar
   );
   assert.strictEqual(rechazado.valido, false, "Bolivia no acepta $ como Bs");
+  const conTexto = prepararLecturaLector(
+    { monto: 29, moneda: "", monto_texto: "$29.00" },
+    BOLIVIA
+  );
+  assert.strictEqual(conTexto.moneda, "");
+  assert.strictEqual(conTexto.monto_texto, "$29.00");
+  assert.notStrictEqual(conTexto.moneda, "mxn");
 }
 
 assert.strictEqual(construirPromptLectorPago(BOLIVIA), PROMPT_LECTOR_PAGO_BASE);
 assert.strictEqual(construirPromptLectorPago(ARGENTINA), PROMPT_LECTOR_PAGO_BASE);
+assert.strictEqual(construirPromptLectorPago(CHILE), PROMPT_LECTOR_PAGO_BASE);
+assert.strictEqual(construirPromptLectorPago(TODOS), PROMPT_LECTOR_PAGO_BASE);
 assert.strictEqual(construirPromptLectorPago(null), PROMPT_LECTOR_PAGO_BASE);
-assert.ok(construirPromptLectorPago(MEXICO).startsWith(PROMPT_LECTOR_PAGO_BASE));
-assert.ok(construirPromptLectorPago(MEXICO).includes("CONTEXTO DE PAÍS: México."));
-assert.ok(!construirPromptLectorPago(BOLIVIA).includes("CONTEXTO DE PAÍS"));
+const promptMexico = construirPromptLectorPago(MEXICO);
+assert.notStrictEqual(promptMexico, PROMPT_LECTOR_PAGO_BASE);
+assert.ok(!promptMexico.includes(PROMPT_LECTOR_PAGO_BASE));
+assert.ok(!promptMexico.includes('"moneda":"bs"'));
+assert.ok(promptMexico.includes('"moneda":"MXN"'));
+assert.ok(promptMexico.includes("monto_texto"));
+assert.ok(promptMexico.includes("USD"));
+assert.ok(promptMexico.includes("US$"));
+assert.ok(promptMexico.includes("BOB"));
+assert.ok(!construirPromptLectorPago(BOLIVIA).includes("monto_texto"));
 
 assert.strictEqual(compararMonedaFlexible("MXN", "$"), false);
 assert.strictEqual(compararMonedaFlexible("BOB", "$"), false);

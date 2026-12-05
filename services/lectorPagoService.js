@@ -77,12 +77,16 @@ const PROMPT_LECTOR_PAGO_BASE = [
 ].join("\n");
 
 const PROMPT_LECTOR_PAGO_MEXICO = [
-  "",
-  "CONTEXTO DE PAÍS: México.",
-  'Si el monto muestra solo el símbolo "$" y no hay código de otra moneda, devuelve moneda "MXN".',
-  'Ejemplo: "$29.00" → {"monto":29,"moneda":"MXN"}.',
-  'Ejemplo: "$1,500.00" → {"monto":1500,"moneda":"MXN"}. La coma es separador de miles.',
-  "Si aparece USD, US$ u otra moneda explícita, consérvala. No la conviertas a MXN.",
+  "Extrae SOLO este JSON del comprobante de pago.",
+  "Sin markdown y sin explicaciones.",
+  'Formato exacto: {"monto":29,"moneda":"MXN","monto_texto":"$29.00","nombre":"Nombre del beneficiario"}',
+  "monto es el número. moneda es el código o el nombre de la moneda.",
+  "monto_texto es el monto exactamente como aparece en el comprobante, con su símbolo.",
+  "Si falta un dato devuelve null en ese campo.",
+  "Si identificas MXN, peso mexicano, pesos mexicanos, M.N. o moneda nacional, devuelve esa moneda.",
+  'Si el monto muestra solo "$" y no hay otra moneda, devuelve moneda "MXN" y conserva el texto original en monto_texto.',
+  'Ejemplo: el comprobante muestra "$29.00" → {"monto":29,"moneda":"MXN","monto_texto":"$29.00"}.',
+  "Si aparece USD, US$, BOB, Bs u otra moneda explícita, consérvala tal cual. No la conviertas a MXN.",
 ].join("\n");
 
 function leerPaisConfig(raw) {
@@ -111,10 +115,15 @@ function esPaisMexico(pais) {
   return normalizeText(valor.name || valor.nombre || "") === "mexico";
 }
 
+function leerMontoTexto(lectura) {
+  if (lectura?.monto_texto == null) return "";
+  return String(lectura.monto_texto).trim();
+}
+
 function textoMonedaCrudo(lectura) {
   const moneda = lectura?.moneda == null ? "" : String(lectura.moneda);
   const monto = typeof lectura?.monto === "string" ? lectura.monto : "";
-  return `${moneda} ${monto}`.trim();
+  return `${moneda} ${monto} ${leerMontoTexto(lectura)}`.trim();
 }
 
 function tieneOtraMonedaExplicita(lectura) {
@@ -152,7 +161,11 @@ function canonMonedaMexico(valor) {
 function tieneSimboloDolar(lectura) {
   const moneda = lectura?.moneda == null ? "" : String(lectura.moneda);
   const monto = typeof lectura?.monto === "string" ? lectura.monto : "";
-  return moneda.includes("$") || monto.includes("$");
+  return (
+    moneda.includes("$") ||
+    monto.includes("$") ||
+    leerMontoTexto(lectura).includes("$")
+  );
 }
 
 function parteEnteraValidaMexico(entero) {
@@ -197,9 +210,10 @@ function toNumberFormatoMexico(value) {
 }
 
 /**
- * México: `$` sin código, o MXN explícito, se lee como MXN.
- * USD, US$ u otra moneda explícita no se convierten.
- * Devuelve null si no corresponde inferir (el llamador conserva el parseo anterior).
+ * México: MXN, M.N., peso mexicano, o `$` sin otra moneda, se leen como MXN.
+ * El `$` cuenta como evidencia solo si está en la moneda, en el monto o en monto_texto.
+ * El país no convierte una moneda vacía. USD, US$, BOB, Bs u otra moneda explícita no se convierten.
+ * Devuelve null si la evidencia no alcanza (el llamador conserva el parseo anterior).
  */
 function interpretarLecturaMexico(lectura) {
   if (!lectura || tieneOtraMonedaExplicita(lectura)) return null;
@@ -210,6 +224,7 @@ function interpretarLecturaMexico(lectura) {
   return {
     monto: monto > 0 ? monto : 0,
     moneda: "mxn",
+    monto_texto: leerMontoTexto(lectura),
     nombre: String(lectura.nombre || "").trim(),
     monedaInferida: dolar && !mxn,
   };
@@ -219,6 +234,7 @@ function lecturaLegacy(parsed) {
   return {
     monto: toNumber(parsed?.monto, 0),
     moneda: String(parsed?.moneda || "").trim().toLowerCase(),
+    monto_texto: leerMontoTexto(parsed),
     nombre: String(parsed?.nombre || "").trim(),
   };
 }
@@ -233,7 +249,7 @@ function prepararLecturaLector(parsed, pais) {
 
 function construirPromptLectorPago(pais) {
   if (!esPaisMexico(pais)) return PROMPT_LECTOR_PAGO_BASE;
-  return PROMPT_LECTOR_PAGO_BASE + PROMPT_LECTOR_PAGO_MEXICO;
+  return PROMPT_LECTOR_PAGO_MEXICO;
 }
 
 function normalizeText(value) {
