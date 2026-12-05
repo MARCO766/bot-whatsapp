@@ -252,6 +252,128 @@ function construirPromptLectorPago(pais) {
   return PROMPT_LECTOR_PAGO_MEXICO;
 }
 
+const CAMPOS_DIAGNOSTICO_LECTOR = [
+  "flujoId",
+  "nodoId",
+  "esMexico",
+  "promptMexico",
+  "montoTextoPresente",
+  "tieneSimboloDolar",
+  "tieneOtraMoneda",
+  "montoNormalizado",
+  "monedaNormalizada",
+  "montoEsperado",
+  "monedaEsperada",
+  "nombreEsperadoPresente",
+  "confianzaOk",
+  "montoOk",
+  "monedaOk",
+  "nombreOk",
+  "valido",
+  "motivo",
+];
+
+function idDiagnostico(valor) {
+  return String(valor ?? "")
+    .replace(/[\r\n\t]/g, "")
+    .trim()
+    .slice(0, 80);
+}
+
+function codigoDiagnostico(valor) {
+  return String(valor ?? "")
+    .replace(/[\r\n\t]/g, " ")
+    .trim()
+    .toLowerCase()
+    .slice(0, 32);
+}
+
+function evidenciaMonedaSegura(parsed) {
+  return {
+    montoTextoPresente: leerMontoTexto(parsed).length > 0,
+    tieneSimboloDolar: Boolean(tieneSimboloDolar(parsed)),
+    tieneOtraMoneda: Boolean(tieneOtraMonedaExplicita(parsed)),
+  };
+}
+
+function motivoDiagnosticoLector({
+  excepcion,
+  confianzaOk,
+  lectura,
+  comparacion,
+}) {
+  if (excepcion) return "excepcion";
+  if (!confianzaOk) {
+    const monto = toNumber(lectura?.monto, 0);
+    const moneda = String(lectura?.moneda || "").trim();
+    if (monto <= 0) return "monto_no_positivo";
+    if (!moneda || moneda === "null") return "moneda_ausente";
+    return "confianza";
+  }
+  if (!comparacion?.montoOk) return "monto";
+  if (!comparacion?.monedaOk) return "moneda";
+  if (!comparacion?.nombreOk) return "nombre";
+  return null;
+}
+
+function construirDiagnosticoLectorPago({
+  estado,
+  pais,
+  lectura,
+  evidencia,
+  confianzaOk = false,
+  comparacion = null,
+  excepcion = false,
+}) {
+  const ev = evidencia ||
+    lectura?.evidenciaDiagnostico || {
+      montoTextoPresente: false,
+      tieneSimboloDolar: false,
+      tieneOtraMoneda: false,
+    };
+  const confianza = excepcion ? false : Boolean(confianzaOk);
+  const montoOk = excepcion ? false : Boolean(comparacion?.montoOk);
+  const monedaOk = excepcion ? false : Boolean(comparacion?.monedaOk);
+  const nombreOk = excepcion ? false : Boolean(comparacion?.nombreOk);
+  const evento = {
+    flujoId: idDiagnostico(estado?.flujo_id),
+    nodoId: idDiagnostico(estado?.nodo_id),
+    esMexico: esPaisMexico(pais),
+    promptMexico: esPaisMexico(pais),
+    montoTextoPresente: Boolean(ev.montoTextoPresente),
+    tieneSimboloDolar: Boolean(ev.tieneSimboloDolar),
+    tieneOtraMoneda: Boolean(ev.tieneOtraMoneda),
+    montoNormalizado: lectura ? toNumber(lectura.monto, 0) : null,
+    monedaNormalizada: lectura ? codigoDiagnostico(lectura.moneda) : "",
+    montoEsperado: toNumber(estado?.monto_esperado, 0),
+    monedaEsperada: codigoDiagnostico(estado?.moneda_esperada),
+    nombreEsperadoPresente: Boolean(String(estado?.nombre_esperado || "").trim()),
+    confianzaOk: confianza,
+    montoOk,
+    monedaOk,
+    nombreOk,
+    valido: excepcion ? false : Boolean(confianza && comparacion?.valido),
+    motivo: motivoDiagnosticoLector({
+      excepcion,
+      confianzaOk: confianza,
+      lectura,
+      comparacion,
+    }),
+  };
+  const salida = {};
+  for (const campo of CAMPOS_DIAGNOSTICO_LECTOR) salida[campo] = evento[campo];
+  return salida;
+}
+
+function emitirDiagnosticoLectorPagoUnaVez(evento, marca) {
+  if (!marca || marca.emitido) return false;
+  marca.emitido = true;
+  try {
+    console.log("[LECTOR_PAGO_V1_DIAG]", JSON.stringify(evento));
+  } catch (_) {}
+  return true;
+}
+
 function normalizeText(value) {
   return String(value || "")
     .toLowerCase()
@@ -803,7 +925,9 @@ async function analizarComprobanteConVision({
   const parsed = extractJson(content);
   if (!parsed) throw new Error("No se pudo extraer JSON del comprobante");
 
+  const evidenciaDiagnostico = evidenciaMonedaSegura(parsed);
   const lectura = prepararLecturaLector(parsed, pais);
+  lectura.evidenciaDiagnostico = evidenciaDiagnostico;
   if (lectura.monedaInferida) {
     console.log("[LECTOR_PAGO_V1] simbolo $ interpretado como MXN", {
       monto: lectura.monto,
@@ -944,6 +1068,9 @@ async function procesarImagenLectorPago({
   const msgInvalidoDefault =
     String(estado.mensaje_pago_invalido || "").trim() ||
     "Pago invalido. Monto, moneda o nombre no coinciden.";
+  const marcaDiagnostico = { emitido: false };
+  let paisDiagnostico = null;
+  let lecturaDiagnostico = null;
 
   try {
     const fuente = await resolverFuenteImagenComprobante({
@@ -951,16 +1078,27 @@ async function procesarImagenLectorPago({
       imageMetaId,
       metaToken,
     });
-    const pais = await obtenerPaisConfiguradoLector(estado);
-    const lectura = await analizarComprobanteConVision({
+    paisDiagnostico = await obtenerPaisConfiguradoLector(estado);
+    lecturaDiagnostico = await analizarComprobanteConVision({
       imageDataUrl: fuente.imageDataUrl,
       imagePublicUrl: fuente.imagePublicUrl,
-      pais,
+      pais: paisDiagnostico,
     });
 
-    const confianzaOk = tieneConfianzaSuficiente(lectura);
-    const comparacion = compararPago(estado, lectura, pais);
+    const confianzaOk = tieneConfianzaSuficiente(lecturaDiagnostico);
+    const comparacion = compararPago(estado, lecturaDiagnostico, paisDiagnostico);
     const pagoValido = confianzaOk && comparacion.valido;
+    emitirDiagnosticoLectorPagoUnaVez(
+      construirDiagnosticoLectorPago({
+        estado,
+        pais: paisDiagnostico,
+        lectura: lecturaDiagnostico,
+        confianzaOk,
+        comparacion,
+      }),
+      marcaDiagnostico
+    );
+    const lectura = lecturaDiagnostico;
 
     if (!pagoValido) {
       await axios.patch(
@@ -1092,8 +1230,17 @@ async function procesarImagenLectorPago({
       mensaje: mensajeEntrega,
       enviadoPorServicio: true,
     };
-  } catch (error) {
-    console.log("[LECTOR_PAGO] error validando comprobante:", error.message);
+  } catch (_error) {
+    emitirDiagnosticoLectorPagoUnaVez(
+      construirDiagnosticoLectorPago({
+        estado,
+        pais: paisDiagnostico,
+        lectura: lecturaDiagnostico,
+        excepcion: true,
+      }),
+      marcaDiagnostico
+    );
+    console.log("[LECTOR_PAGO] error validando comprobante");
 
     try {
       await axios.patch(
@@ -1109,11 +1256,8 @@ async function procesarImagenLectorPago({
           }),
         }
       );
-    } catch (patchErr) {
-      console.log(
-        "[LECTOR_PAGO_V1] aviso patch error:",
-        patchErr.response?.data || patchErr.message
-      );
+    } catch (_patchErr) {
+      console.log("[LECTOR_PAGO_V1] aviso patch error");
     }
 
     const msgError =
@@ -1231,4 +1375,7 @@ module.exports = {
   esPaisMexico,
   construirPromptLectorPago,
   PROMPT_LECTOR_PAGO_BASE,
+  evidenciaMonedaSegura,
+  construirDiagnosticoLectorPago,
+  emitirDiagnosticoLectorPagoUnaVez,
 };
