@@ -23,7 +23,7 @@ function renderAdminPage({
 
 <link rel="stylesheet" href="/css/admin.css">
 <link rel="stylesheet" href="/css/flow-builder.css">
-${builder ? '<link rel="stylesheet" href="/css/seguimiento.css"><link rel="stylesheet" href="/css/seguimiento-v2.css"><link rel="stylesheet" href="/css/contenido.css"><link rel="stylesheet" href="/css/conversion-node.css"><link rel="stylesheet" href="/css/lector-pago-node.css"><link rel="stylesheet" href="/css/ia-node.css"><link rel="stylesheet" href="/css/openai-agent-node.css"><link rel="stylesheet" href="/css/node-actions-premium.css">' : ""}
+${builder ? '<link rel="stylesheet" href="/css/seguimiento.css"><link rel="stylesheet" href="/css/seguimiento-v2.css"><link rel="stylesheet" href="/css/remarketing-crm.css"><link rel="stylesheet" href="/css/contenido.css"><link rel="stylesheet" href="/css/conversion-node.css"><link rel="stylesheet" href="/css/lector-pago-node.css"><link rel="stylesheet" href="/css/ia-node.css"><link rel="stylesheet" href="/css/openai-agent-node.css"><link rel="stylesheet" href="/css/node-actions-premium.css">' : ""}
 </head>
 
 <body>
@@ -53,6 +53,7 @@ ${builder ? '<link rel="stylesheet" href="/css/seguimiento.css"><link rel="style
     <button type="button" class="menu-nodo-btn menu-nodo-btn-ia" onclick="agregarNodoIA()">⚡ Agente Rápido</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-openai-agent" onclick="agregarNodoOpenAIAgent()"><span class="menu-nodo-btn-openai-agent__icon" aria-hidden="true"></span> Agente OpenAI</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-seguimiento-v2" onclick="agregarNodoSeguimientoV2()">🔒 Seguimiento CRM V2</button>
+    <button type="button" class="menu-nodo-btn menu-nodo-btn-remarketing-crm" onclick="agregarNodoRemarketingCrm()">📣 Remarketing</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-rm24h" onclick="agregarNodoRemarketingGlobal()">🔥 Remarketing 24h</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-espera" onclick="agregarNodo('espera')">⏳ Espera</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-etiqueta" onclick="agregarNodo('etiqueta')">🏷️ Etiqueta</button>
@@ -758,6 +759,7 @@ ${builder ? `
 <script src="/js/builder/seguimiento-api.js"></script>
 <script src="/js/builder/seguimiento.js"></script>
 <script src="/js/builder/seguimiento-v2.js"></script>
+<script src="/js/builder/remarketing-crm.js"></script>
 <script src="/js/builder/contenido.js"></script>
 <script src="/js/builder/ia.js"></script>
 <script src="/js/builder/openai-agent.js"></script>

@@ -1,5 +1,10 @@
 const axios = require("axios");
-const { ESTADOS_SEGUIMIENTO_V2, ESTADOS_ACTIVOS_V2 } = require("./constants");
+const {
+  ESTADOS_SEGUIMIENTO_V2,
+  ESTADOS_ACTIVOS_V2,
+  FAMILIA_SEGUIMIENTO_CRM_V2,
+  FAMILIA_REMARKETING,
+} = require("./constants");
 const { nowUtc, encodeTimestampFilter } = require("./timestamps");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -9,7 +14,7 @@ const TABLA = "seguimientos_v2";
 const TABLA_LOGS = "seguimientos_v2_logs";
 
 const SELECT_WORKER =
-  "id,usuario_id,conexion_whatsapp_id,cliente_numero,flujo_id,nodo_id,campana_id,paso_index,paso_id,tipo,contenido,media_url,media_type,media_filename,estado,run_at,checkpoint_at,cancelar_si_responde,created_at,updated_at";
+  "id,usuario_id,conexion_whatsapp_id,cliente_numero,flujo_id,nodo_id,campana_id,paso_index,paso_id,tipo,contenido,media_url,media_type,media_filename,estado,run_at,checkpoint_at,cancelar_si_responde,familia,created_at,updated_at";
 
 function headers(extra = {}) {
   return {
@@ -306,16 +311,24 @@ async function cancelarPasosPorIds(ids = []) {
   return response.data || [];
 }
 
+function familiaDeConsulta(familia) {
+  return familia === FAMILIA_REMARKETING
+    ? FAMILIA_REMARKETING
+    : FAMILIA_SEGUIMIENTO_CRM_V2;
+}
+
 async function obtenerCampanaActiva({
   usuarioId,
   numero,
   conexionWhatsappId,
   flujoId,
   nodoId,
+  familia,
 }) {
   const conexion = normalizarConexionId(conexionWhatsappId);
   const cliente = numero != null ? String(numero).trim() : "";
   const usuario = usuarioId != null ? String(usuarioId).trim() : "";
+  const familiaFiltro = familiaDeConsulta(familia);
 
   if (!usuario || !cliente || !conexion || !nodoId) {
     return null;
@@ -328,8 +341,9 @@ async function obtenerCampanaActiva({
     `${filtrosClaveTriple({ usuarioId: usuario, numero: cliente, conexionWhatsappId: conexion })}` +
     `&${filtroEqCampo("flujo_id", flujoId)}` +
     `&nodo_id=eq.${encodeURIComponent(nodoId)}` +
+    `&familia=eq.${encodeURIComponent(familiaFiltro)}` +
     `&estado=in.(${estadosActivos})` +
-    `&select=campana_id,estado,conexion_whatsapp_id,created_at` +
+    `&select=campana_id,estado,conexion_whatsapp_id,familia,created_at` +
     `&order=created_at.desc&limit=1`;
 
   const response = await axios.get(url, { headers: headers() });
@@ -344,6 +358,7 @@ async function obtenerCampanaActiva({
     campana_id: row.campana_id,
     estado: row.estado,
     conexion_whatsapp_id: rowConn,
+    familia: row.familia || familiaFiltro,
   };
 }
 
@@ -362,4 +377,5 @@ module.exports = {
   obtenerCampanaActiva,
   normalizarConexionId,
   filtrosClaveTriple,
+  familiaDeConsulta,
 };

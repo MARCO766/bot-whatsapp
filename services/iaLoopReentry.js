@@ -17,6 +17,7 @@ const TIPOS_NODO_BLOQUEADOS_REVISITA = new Set([
   "remarketing_global",
   "seguimiento",
   "seguimiento_crm_v2",
+  "remarketing_crm",
   "lector_pago",
 ]);
 

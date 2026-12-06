@@ -62,6 +62,7 @@ async function cancelarSeguimientosV2PorResetbot({
     ids: pendientes.map((p) => p.id),
     campana_ids: campanaIds,
     estados: [...new Set(pendientes.map((p) => p.estado))],
+    familias: [...new Set(pendientes.map((p) => p.familia || "seguimiento_crm_v2"))],
     motivo: motivoCancel,
   });
 

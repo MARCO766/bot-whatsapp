@@ -381,6 +381,16 @@ function cargarFlujoGuardado(){
     }
   });
 
+  document.querySelectorAll(".remarketing-crm-node").forEach((nodo) => {
+    try {
+      if(window.MacBotRemarketingCrm){
+        window.MacBotRemarketingCrm.refrescarNodoCargado(nodo);
+      }
+    } catch (e) {
+      console.warn("Remarketing: error al refrescar nodo cargado", e);
+    }
+  });
+
   document.querySelectorAll(".node").forEach((nodo) => {
     try {
       if(window.MacBotContenido && window.MacBotContenido.esNodoContenido(nodo)){
@@ -451,6 +461,31 @@ function cargarFlujoGuardado(){
     });
   }
 
+  if(flujoCargado.nodos && window.MacBotRemarketingCrm){
+    flujoCargado.nodos.forEach((item) => {
+      if(item.tipo !== "remarketing_crm" && item.type !== "remarketing_crm") return;
+      const nodo = mapaNodos[item.id];
+      if(!nodo) return;
+      if(item.data && item.data.pasos){
+        const box = nodo.querySelector(".remarketing-crm-data");
+        if(box && window.MacBotRemarketingCrm.clonarConfig){
+          const cfg = window.MacBotRemarketingCrm.clonarConfig({
+            version: 1,
+            nodeType: "remarketing_crm",
+            familia: "remarketing",
+            label: "Remarketing",
+            pasos: item.data.pasos,
+            cancelarSiResponde: item.data.cancelarSiResponde !== false,
+          });
+          const json = JSON.stringify(cfg);
+          box.value = json;
+          box.textContent = json;
+        }
+      }
+      window.MacBotRemarketingCrm.refrescarNodoCargado(nodo);
+    });
+  }
+
   document.querySelectorAll(".lector-pago-node").forEach((nodo) => {
     try {
       if(window.MacBotLectorPago){
@@ -497,6 +532,10 @@ function agregarNodoSeguimientoV2(){
   agregarNodo("seguimiento_crm_v2");
 }
 
+function agregarNodoRemarketingCrm(){
+  agregarNodo("remarketing_crm");
+}
+
 function agregarNodo(tipo){
   const canvas = document.getElementById("canvasFlujo");
 
@@ -540,6 +579,12 @@ function agregarNodo(tipo){
   if(tipo === "seguimiento_crm_v2" && window.MacBotSeguimientoV2 && window.MacBotSeguimientoV2.crearNodoEnCanvas){
     registrarHistorialBuilder();
     window.MacBotSeguimientoV2.crearNodoEnCanvas();
+    return;
+  }
+
+  if(tipo === "remarketing_crm" && window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.crearNodoEnCanvas){
+    registrarHistorialBuilder();
+    window.MacBotRemarketingCrm.crearNodoEnCanvas();
     return;
   }
 
@@ -2103,6 +2148,7 @@ function esNodoDuplicable(nodo){
     "etiqueta",
     "conversion",
     "seguimiento_crm_v2",
+    "remarketing_crm",
     "lector_pago",
   ];
 
@@ -2118,6 +2164,7 @@ function esNodoDuplicable(nodo){
     nodo.classList.contains("node-etiqueta") ||
     nodo.classList.contains("conversion-node") ||
     nodo.classList.contains("seguimiento-v2-node") ||
+    nodo.classList.contains("remarketing-crm-node") ||
     nodo.classList.contains("lector-pago-node")
   );
 }
@@ -2131,6 +2178,7 @@ function sincronizarPanelSiEsNodoActivo(nodo){
   const esActivo =
     (nodoSeleccionadoPanel && nodoSeleccionadoPanel.id === id) ||
     (window.MacBotSeguimientoV2 && window.MacBotSeguimientoV2.getNodoActivo && window.MacBotSeguimientoV2.getNodoActivo()?.id === id) ||
+    (window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.getNodoActivo && window.MacBotRemarketingCrm.getNodoActivo()?.id === id) ||
     (window.MacBotContenido && window.MacBotContenido.getNodoActivo && window.MacBotContenido.getNodoActivo()?.id === id) ||
     (window.MacBotIA && window.MacBotIA.getNodoActivo && window.MacBotIA.getNodoActivo()?.id === id) ||
     (window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.getNodoActivo && window.MacBotOpenAIAgent.getNodoActivo()?.id === id) ||
@@ -2167,6 +2215,16 @@ function inicializarNodoTrasDuplicar(nodo){
   try{
     if(tipo === "conversion" || className.includes("conversion-node")){
       initConversionNodeUI(nodo);
+      return;
+    }
+
+    if(
+      tipo === "remarketing_crm" ||
+      className.includes("remarketing-crm-node")
+    ){
+      if(window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.refrescarNodoCargado){
+        window.MacBotRemarketingCrm.refrescarNodoCargado(nodo);
+      }
       return;
     }
 
@@ -2324,6 +2382,19 @@ function duplicarNodo(id){
   }
 
   if(
+    window.MacBotRemarketingCrm &&
+    window.MacBotRemarketingCrm.esNodoRemarketingCrm(nodo) &&
+    window.MacBotRemarketingCrm.duplicarNodo
+  ){
+    sincronizarPanelSiEsNodoActivo(nodo);
+    const dup = window.MacBotRemarketingCrm.duplicarNodo(nodo);
+    if(dup){
+      console.log("[DUPLICAR_NODO_OK]", dup.id);
+    }
+    return;
+  }
+
+  if(
     window.MacBotSeguimientoV2 &&
     window.MacBotSeguimientoV2.esNodoSeguimientoV2(nodo) &&
     window.MacBotSeguimientoV2.duplicarNodo
@@ -2385,10 +2456,16 @@ function borrarNodo(id){
       ? window.MacBotSeguimientoV2.getNodoActivo()
       : null;
 
+  const nodoActivoRm =
+    window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.getNodoActivo
+      ? window.MacBotRemarketingCrm.getNodoActivo()
+      : null;
+
   const eraSeleccionado =
     (nodoSeleccionadoPanel && nodoSeleccionadoPanel.id === id) ||
     (nodoActivoSeg && nodoActivoSeg.id === id) ||
     (nodoActivoSegV2 && nodoActivoSegV2.id === id) ||
+    (nodoActivoRm && nodoActivoRm.id === id) ||
     (nodoActivoCnt && nodoActivoCnt.id === id) ||
     (nodoActivoIa && nodoActivoIa.id === id);
 
@@ -2417,6 +2494,9 @@ function borrarNodo(id){
 
     if(window.MacBotSeguimientoV2 && window.MacBotSeguimientoV2.clearPanelActivo){
       window.MacBotSeguimientoV2.clearPanelActivo();
+    }
+    if(window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.clearPanelActivo){
+      window.MacBotRemarketingCrm.clearPanelActivo();
     }
     cerrarPanelNodo();
   }
@@ -2638,6 +2718,16 @@ async function guardarFlujo(){
       window.MacBotSeguimientoV2.getPersistPayload
     ){
       const extra = window.MacBotSeguimientoV2.getPersistPayload(nodo);
+      payload.type = extra.type;
+      payload.data = extra.data;
+    }
+
+    if(
+      tipoNodo === "remarketing_crm" &&
+      window.MacBotRemarketingCrm &&
+      window.MacBotRemarketingCrm.getPersistPayload
+    ){
+      const extra = window.MacBotRemarketingCrm.getPersistPayload(nodo);
       payload.type = extra.type;
       payload.data = extra.data;
     }
@@ -3441,6 +3531,10 @@ function abrirPanelNodo(nodo){
       window.MacBotSeguimientoV2.clearPanelActivo();
     }
 
+    if(window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.clearPanelActivo){
+      window.MacBotRemarketingCrm.clearPanelActivo();
+    }
+
     if(window.MacBotInicioLifecycle && window.MacBotInicioLifecycle.clearPanelActivo){
       window.MacBotInicioLifecycle.clearPanelActivo();
     }
@@ -3460,6 +3554,11 @@ function abrirPanelNodo(nodo){
 
   if(window.MacBotRemarketingGlobal && window.MacBotRemarketingGlobal.esNodoRemarketingGlobal(nodo)){
     window.MacBotRemarketingGlobal.renderPanel(nodo);
+    return;
+  }
+
+  if(window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.esNodoRemarketingCrm(nodo)){
+    window.MacBotRemarketingCrm.renderPanel(nodo);
     return;
   }
 
@@ -3895,6 +3994,10 @@ function cerrarPanelNodo(opts){
     window.MacBotSeguimientoV2.clearPanelActivo();
   }
 
+  if(window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.clearPanelActivo){
+    window.MacBotRemarketingCrm.clearPanelActivo();
+  }
+
   if(window.MacBotInicioLifecycle && window.MacBotInicioLifecycle.clearPanelActivo){
     window.MacBotInicioLifecycle.clearPanelActivo();
   }
@@ -3947,6 +4050,10 @@ function sincronizarPanelAntesDeSnapshot(opts){
 
   if(window.MacBotSeguimientoV2 && window.MacBotSeguimientoV2.flushPanelToNode){
     window.MacBotSeguimientoV2.flushPanelToNode();
+  }
+
+  if(window.MacBotRemarketingCrm && window.MacBotRemarketingCrm.flushPanelToNode){
+    window.MacBotRemarketingCrm.flushPanelToNode();
   }
 
   if(window.MacBotInicioLifecycle && window.MacBotInicioLifecycle.flushPanelToNode){
@@ -4049,6 +4156,20 @@ function restaurarSnapshotBuilder(snapshot){
         }
       } catch (err) {
         console.warn("Seguimiento: error al restaurar nodo", err.message);
+      }
+    }
+
+    if(
+      item.tipo === "remarketing_crm" ||
+      (item.className && item.className.includes("remarketing-crm-node")) ||
+      (item.html && item.html.includes("remarketing-crm-data"))
+    ){
+      try{
+        if(window.MacBotRemarketingCrm){
+          window.MacBotRemarketingCrm.refrescarNodoCargado(nodo);
+        }
+      } catch (err) {
+        console.warn("Remarketing: error al restaurar nodo", err.message);
       }
     }
 

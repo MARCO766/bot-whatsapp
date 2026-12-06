@@ -196,6 +196,10 @@ function validarPaso(paso, index) {
 }
 
 function parseSeguimientoV2Node(nodo) {
+  if (esMarcadorRemarketingCrm(nodo)) {
+    return { version: 1, pasos: [], error: "no_es_seguimiento_v2" };
+  }
+
   const data = extraerDataCruda(nodo);
 
   if (!data) {
@@ -219,8 +223,28 @@ function parseSeguimientoV2Node(nodo) {
   };
 }
 
+function esMarcadorRemarketingCrm(nodo) {
+  if (!nodo || typeof nodo !== "object") return false;
+
+  const html = String(nodo.html || "");
+  const className = String(nodo.className || "");
+  const tipo = String(
+    nodo.type || nodo.tipo || nodo.dataset?.tipo || nodo.data?.type || nodo.data?.nodeType || ""
+  ).toLowerCase();
+
+  if (tipo === "remarketing_crm") return true;
+  if (className.includes("remarketing-crm-node")) return true;
+  if (html.includes("remarketing-crm-data")) return true;
+  if (html.includes('data-tipo="remarketing_crm"')) return true;
+  if (nodo.data?.familia === "remarketing") return true;
+  if (nodo.data?.nodeType === "remarketing_crm") return true;
+  if (nodo.data?.type === "remarketing_crm") return true;
+  return false;
+}
+
 function esNodoSeguimientoV2(nodo) {
   if (!nodo) return false;
+  if (esMarcadorRemarketingCrm(nodo)) return false;
 
   const html = nodo.html || "";
   const className = String(nodo.className || "");
@@ -240,6 +264,13 @@ function esNodoSeguimientoV2(nodo) {
   try {
     const data = extraerDataCruda(nodo);
     if (data?.version === 1 && Array.isArray(data.pasos) && data.pasos.length > 0) {
+      if (
+        data.nodeType === "remarketing_crm" ||
+        data.type === "remarketing_crm" ||
+        data.familia === "remarketing"
+      ) {
+        return false;
+      }
       return true;
     }
   } catch (_err) {

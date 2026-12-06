@@ -11,6 +11,8 @@ const { detectarTipoNodo } = require("./seguimiento/detectarTipoNodo");
 const { ejecutarSeguimientoEnFlujo } = require("./seguimiento/ejecutarSeguimientoEnFlujo");
 const { esNodoSeguimientoV2 } = require("./seguimientoV2/seguimientoV2Parser");
 const { programarSeguimientoV2EnFlujo } = require("./seguimientoV2/seguimientoV2Service");
+const { esNodoRemarketingCrm } = require("./remarketingCrm/remarketingCrmParser");
+const { programarRemarketingCrmEnFlujo } = require("./remarketingCrm/remarketingCrmService");
 const {
   crearNodoSeguimientoV2Test,
   esNodoSeguimientoV2Test,
@@ -1185,13 +1187,16 @@ async function ejecutarFlujo(
     const html = nodo.html || "";
     const tipoNodo = detectarTipoNodo(nodo);
     const tipoRaw = resolverTipoRaw(nodo);
-    const esSeguimientoV2 = esNodoSeguimientoV2(nodo);
-    const esSeguimientoCRM = !esSeguimientoV2 && nodoEsSeguimientoCRM(nodo);
-    const tipoEjecucion = esSeguimientoV2
-      ? "seguimiento_crm_v2"
-      : esSeguimientoCRM
-        ? "seguimiento"
-        : tipoNodo;
+    const esRemarketingCrm = esNodoRemarketingCrm(nodo);
+    const esSeguimientoV2 = !esRemarketingCrm && esNodoSeguimientoV2(nodo);
+    const esSeguimientoCRM = !esSeguimientoV2 && !esRemarketingCrm && nodoEsSeguimientoCRM(nodo);
+    const tipoEjecucion = esRemarketingCrm
+      ? "remarketing_crm"
+      : esSeguimientoV2
+        ? "seguimiento_crm_v2"
+        : esSeguimientoCRM
+          ? "seguimiento"
+          : tipoNodo;
 
     if (esSeguimientoCRM && tipoNodo !== "seguimiento") {
       logSeguimientoLegacyBloqueado({
@@ -1287,6 +1292,41 @@ async function ejecutarFlujo(
       }
 
       await continuarASiguientes(nodoId, visitados, "conversion");
+      return;
+    }
+
+    if (tipoEjecucion === "remarketing_crm") {
+      try {
+        const conexionParaRemarketing = conexionLineaEntrante;
+
+        if (!conexionParaRemarketing) {
+          throw new Error(
+            "Remarketing en flujo: falta conexion_whatsapp_id de la línea entrante (webhook)"
+          );
+        }
+
+        await programarRemarketingCrmEnFlujo({
+          numero,
+          usuarioId,
+          flujoId,
+          nodoId,
+          nodo,
+          conexionWhatsappId: conexionParaRemarketing,
+        });
+      } catch (err) {
+        console.error(
+          "[FLUJO] ✗ Error programando remarketing:",
+          err.response?.data || err.message
+        );
+      }
+
+      console.log("[REMARKETING_CRM_FLUJO_TERMINAL]", {
+        nodoId,
+        flujoId,
+        cliente_numero: numero,
+        conexion_whatsapp_id: conexionLineaEntrante ?? null,
+        motivo: "sin_continuarASiguientes — envíos solo vía worker de seguimientos_v2",
+      });
       return;
     }
 

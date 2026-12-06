@@ -17,6 +17,7 @@
     conversion: { fill: "#22c55e", stroke: "#bbf7d0" },
     contenido: { fill: "#06b6d4", stroke: "#cffafe" },
     seguimiento_crm_v2: { fill: "#22d3ee", stroke: "#cffafe" },
+    remarketing_crm: { fill: "#a78bfa", stroke: "#ede9fe" },
     seguimiento: { fill: "#64748b", stroke: "#cbd5e1" },
     remarketing_global: { fill: "#ff7a18", stroke: "#ffedd5" },
     espera: { fill: "#475569", stroke: "#94a3b8" },

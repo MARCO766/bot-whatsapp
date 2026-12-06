@@ -191,3 +191,57 @@
   background: #ff5555;
   box-shadow: 0 0 18px rgba(255, 59, 59, 0.85);
 }
+
+/* Remarketing CRM — mismas acciones, clase propia */
+#builderArea .node.remarketing-crm-node .node-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+#builderArea .node.remarketing-crm-node:hover .node-actions,
+#builderArea .node.remarketing-crm-node.selected .node-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#builderArea .node.remarketing-crm-node .node-actions .rmcrm-action-btn {
+  opacity: 1;
+}
+
+#builderArea .node.remarketing-crm-node .node-actions .edit-node,
+#builderArea .node.remarketing-crm-node .node-actions .duplicate-node,
+#builderArea .node.remarketing-crm-node .node-actions .delete-node {
+  position: static;
+  top: auto;
+  right: auto;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+#builderArea .node.remarketing-crm-node .node-actions .edit-node {
+  background: #2563ff;
+  border: 1px solid #3b82f6;
+  color: #fff;
+}
+
+#builderArea .node.remarketing-crm-node .node-actions .duplicate-node {
+  background: #00d4ff;
+  border: 1px solid #00e5ff;
+  color: #fff;
+}
+
+#builderArea .node.remarketing-crm-node .node-actions .delete-node {
+  background: #ff3b3b;
+  border: 1px solid #ff5a5a;
+  color: #fff;
+}

@@ -1,5 +1,6 @@
 const { esNodoSeguimiento } = require("./parseSeguimientoNode");
 const { esNodoSeguimientoV2 } = require("../seguimientoV2/seguimientoV2Parser");
+const { esNodoRemarketingCrm } = require("../remarketingCrm/remarketingCrmParser");
 
 function resolverTipoRaw(nodo) {
   return String(
@@ -93,6 +94,10 @@ function detectarTipoNodo(nodo) {
     return "ia";
   }
 
+  if (esNodoRemarketingCrm(nodo)) {
+    return "remarketing_crm";
+  }
+
   if (esNodoSeguimientoV2(nodo)) {
     return "seguimiento_crm_v2";
   }
@@ -166,4 +171,5 @@ module.exports = {
   esTipoIAPro,
   esTipoOpenAIAgent,
   resolverTipoRaw,
+  esNodoRemarketingCrm,
 };

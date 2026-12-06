@@ -80,6 +80,7 @@ async function cancelarSeguimientosV2PorRespuesta({
     conexion_whatsapp_id: conexionId,
     cancelados: cancelados.length,
     omitidos_checkpoint: respondibles.length - idsCancelar.length,
+    familias: [...new Set(cancelados.map((fila) => fila.familia || "seguimiento_crm_v2"))],
   });
 
   return { cancelados: cancelados.length, items: cancelados };

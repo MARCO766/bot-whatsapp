@@ -1,0 +1,143 @@
+/* MacBot — Nodo Remarketing (remarketing_crm). No altera Seguimiento V2 ni RM24h. */
+
+.menu-nodo-btn-remarketing-crm {
+  border-left: 3px solid #a78bfa;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.12), rgba(167, 139, 250, 0.06));
+}
+
+.menu-nodo-btn-remarketing-crm:hover:not(:disabled) {
+  background: color-mix(in srgb, #a78bfa 16%, #1a2332);
+  box-shadow: 0 0 18px rgba(167, 139, 250, 0.28);
+}
+
+#builderArea .node.remarketing-crm-node:has(.rmcrm-canvas-compact),
+.remarketing-crm-node.node:has(.rmcrm-canvas-compact) {
+  width: 100px !important;
+  min-width: 100px !important;
+  max-width: 100px !important;
+  min-height: 96px !important;
+  max-height: 105px !important;
+  height: auto !important;
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.rmcrm-canvas-compact {
+  width: 92px;
+  min-height: 88px;
+  border-radius: 18px;
+  border: 1px solid rgba(167, 139, 250, 0.85);
+  background: radial-gradient(circle at 30% 20%, rgba(167, 139, 250, 0.28), #1b1430 70%);
+  color: #f5f3ff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+  box-shadow: 0 0 16px rgba(139, 92, 246, 0.28);
+}
+
+.rmcrm-canvas-icon { font-size: 16px; line-height: 1; }
+.rmcrm-canvas-label { font-size: 10px; font-weight: 700; letter-spacing: 0.01em; }
+.rmcrm-canvas-count { font-size: 9px; opacity: 0.8; }
+
+#builderArea .node.remarketing-crm-node:has(.rmcrm-canvas-compact) .node-actions,
+.remarketing-crm-node:has(.rmcrm-canvas-compact) .node-actions {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  top: -6px;
+  right: -6px;
+  gap: 3px;
+  transform: scale(0.76);
+  transform-origin: top right;
+}
+
+#builderArea .node.remarketing-crm-node:has(.rmcrm-canvas-compact) > .port.in,
+#builderArea .node.remarketing-crm-node:has(.rmcrm-canvas-compact) > .port.out {
+  top: 50%;
+}
+
+.rmcrm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: #e7e5e4;
+  padding: 4px 2px 16px;
+}
+
+.rmcrm-title {
+  margin: 0;
+  font-size: 16px;
+  color: #ddd6fe;
+}
+
+.rmcrm-cancel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.rmcrm-paso {
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  border-radius: 12px;
+  padding: 10px;
+  margin-bottom: 10px;
+  background: rgba(30, 27, 46, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rmcrm-paso-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.rmcrm-paso label,
+.rmcrm-media label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #c4b5fd;
+}
+
+.rmcrm-paso input,
+.rmcrm-paso select,
+.rmcrm-paso textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid #3f3f46;
+  background: #111;
+  color: #fafafa;
+  padding: 6px 8px;
+}
+
+.rmcrm-delay-valor { max-width: 90px; }
+.rmcrm-paso label:first-of-type { flex-direction: row; align-items: center; flex-wrap: wrap; }
+
+.rmcrm-btn {
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.rmcrm-btn-primary { background: #7c3aed; color: white; }
+.rmcrm-btn-danger { background: transparent; color: #fda4af; border: 1px solid rgba(253, 164, 175, 0.4); }
+.rmcrm-empty, .rmcrm-upload-status, .rmcrm-errores { font-size: 12px; color: #d6d3d1; margin: 0; }
+.rmcrm-errores:empty { display: none; }
+.remarketing-crm-data { display: none !important; }

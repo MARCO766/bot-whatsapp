@@ -5,7 +5,7 @@ const {
   obtenerCampanaActiva,
   normalizarConexionId,
 } = require("./seguimientoV2Repository");
-const { ESTADOS_SEGUIMIENTO_V2 } = require("./constants");
+const { ESTADOS_SEGUIMIENTO_V2, FAMILIA_SEGUIMIENTO_CRM_V2 } = require("./constants");
 const {
   esNodoSeguimientoV2Test,
   aplicarVariantePasosTest,
@@ -50,6 +50,7 @@ async function programarSeguimientoV2EnFlujo({
     conexionWhatsappId: conexionId,
     flujoId,
     nodoId,
+    familia: FAMILIA_SEGUIMIENTO_CRM_V2,
   });
 
   if (campanaActiva?.campana_id) {
@@ -112,6 +113,7 @@ async function programarSeguimientoV2EnFlujo({
       run_at: runAt,
       checkpoint_at: checkpointAt,
       cancelar_si_responde: config.cancelarSiResponde !== false,
+      familia: FAMILIA_SEGUIMIENTO_CRM_V2,
     });
   }
 
