@@ -129,6 +129,11 @@ const {
   mergeFlowDataForSave,
   createVersionSafe,
 } = require("../services/flujosVersionService");
+const {
+  validarEscrituraPromptOpenAI,
+  mensajeLimitePromptOpenAI,
+  estadoHttpLimitePrompt,
+} = require("../services/openaiPromptLimit");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
@@ -753,6 +758,8 @@ router.post("/guardar-flujo-builder", protegerPanel, verificarLimiteNuevoFlujo, 
       return res.status(400).send("Falta nombre o data del flujo");
     }
 
+    const nodosEntrantes = data?.nodos;
+
     if(id){
       const flujoRes = await axios.get(
         `${SUPABASE_URL}/rest/v1/flujos_builder?id=eq.${encodeURIComponent(id)}&usuario_id=eq.${usuarioId}&select=id,nombre,data,conexion_whatsapp_id`,
@@ -767,6 +774,18 @@ router.post("/guardar-flujo-builder", protegerPanel, verificarLimiteNuevoFlujo, 
       const existing = flujoRes.data?.[0];
       if (!existing) {
         return res.status(404).send("Flujo no encontrado");
+      }
+
+      const veredictoPrompt = await validarEscrituraPromptOpenAI({
+        usuarioId,
+        modo: "actualizacion",
+        nodosEntrantes,
+        dataGuardada: existing.data,
+      });
+      if (!veredictoPrompt.ok) {
+        return res
+          .status(estadoHttpLimitePrompt(veredictoPrompt))
+          .send(mensajeLimitePromptOpenAI(veredictoPrompt, "guardado"));
       }
 
       const mergedData = mergeFlowDataForSave(existing.data, data);
@@ -802,6 +821,17 @@ router.post("/guardar-flujo-builder", protegerPanel, verificarLimiteNuevoFlujo, 
         accion: "actualizado",
       });
       return res.send("✅ Flujo actualizado correctamente");
+    }
+
+    const veredictoPromptNuevo = await validarEscrituraPromptOpenAI({
+      usuarioId,
+      modo: "creacion",
+      nodosEntrantes,
+    });
+    if (!veredictoPromptNuevo.ok) {
+      return res
+        .status(estadoHttpLimitePrompt(veredictoPromptNuevo))
+        .send(mensajeLimitePromptOpenAI(veredictoPromptNuevo, "guardado"));
     }
 
     const conexionWhatsappId = leerConexionWhatsappId(req);

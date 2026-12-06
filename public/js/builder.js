@@ -394,7 +394,7 @@ function cargarFlujoGuardado(){
   document.querySelectorAll(".openai-agent-node").forEach((nodo) => {
     try {
       if(window.MacBotOpenAIAgent){
-        window.MacBotOpenAIAgent.refrescarNodoCargado(nodo);
+        window.MacBotOpenAIAgent.refrescarNodoCargado(nodo, { lineaBase: true });
       }
     } catch (e) {
       console.warn("OpenAI Agent: error al refrescar nodo cargado", e);
@@ -2612,6 +2612,11 @@ async function guardarFlujo(){
   const nodos = [];
 
   document.querySelectorAll("#canvasFlujo .node").forEach(nodo => {
+    const htmlOpenAIOriginal =
+      window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.htmlOriginalSiIntacta
+        ? window.MacBotOpenAIAgent.htmlOriginalSiIntacta(nodo)
+        : null;
+
     nodo.querySelectorAll("input, textarea, select").forEach(campo => {
       if(campo.classList.contains("ia-data")){
         campo.setAttribute("value", campo.value);
@@ -2638,7 +2643,7 @@ async function guardarFlujo(){
     const tipoNodo = nodo.dataset.tipo || "";
     const payload = {
       id: nodo.id,
-      html: nodo.innerHTML,
+      html: htmlOpenAIOriginal != null ? htmlOpenAIOriginal : nodo.innerHTML,
       left: nodo.style.left,
       top: nodo.style.top,
       className: nodo.className,
@@ -2701,6 +2706,14 @@ async function guardarFlujo(){
   };
 
   console.log("[BUILDER] Guardando flujo:", conexionesGuardadas.length, "conexión(es)", conexionesGuardadas);
+
+  if (window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.excesoPromptEnCanvas) {
+    const excesoPrompt = window.MacBotOpenAIAgent.excesoPromptEnCanvas();
+    if (excesoPrompt) {
+      showBuilderFlowToast(excesoPrompt.mensaje, "error");
+      return;
+    }
+  }
 
   guardandoFlujo = true;
   setFlowSaveLoading(true);
@@ -2771,8 +2784,14 @@ async function guardarFlujo(){
 
   if(!res.ok){
     console.error("[BUILDER] Error HTTP guardando flujo:", res.status, respuesta);
-    showBuilderFlowToast("❌ Error al guardar flujo", "error");
+    const textoServidor = String(respuesta || "").trim();
+    const usable = textoServidor && !respuestaEsHtml && textoServidor.length <= 400;
+    showBuilderFlowToast(usable ? textoServidor : "❌ Error al guardar flujo", "error");
     return;
+  }
+
+  if (window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.actualizarLineaBaseTrasGuardado) {
+    window.MacBotOpenAIAgent.actualizarLineaBaseTrasGuardado();
   }
 
   console.log("✅ FLUJO GUARDADO", respuesta);

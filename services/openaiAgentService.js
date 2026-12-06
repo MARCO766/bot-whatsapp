@@ -308,6 +308,39 @@ function parseOpenAIAgentFromNodo(nodo) {
   return normalizarConfigOpenAI(cfg);
 }
 
+/**
+ * Lectura del prompt tal como lo usa la ejecución, sin reescribir el nodo.
+ * ok: false cuando no hay textarea o el JSON no se puede leer.
+ */
+function inspeccionarPromptOpenAI(nodo) {
+  const html = String(nodo?.html || "");
+  const match = html.match(
+    /<textarea[^>]*class="openai-agent-data"[^>]*>([\s\S]*?)<\/textarea>/i
+  );
+  if (!match) {
+    return { ok: false, motivo: "sin_textarea" };
+  }
+
+  const raw = decodeHtmlEntities(match[1].trim());
+  if (!raw) {
+    return { ok: true, prompt: "", longitud: 0 };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    return { ok: false, motivo: "json_invalido" };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, motivo: "json_invalido" };
+  }
+
+  const prompt = resolverOpenaiPrompt(parsed);
+  return { ok: true, prompt, longitud: prompt.length };
+}
+
 function extraerMediaLibraryRawDeNodo(nodo) {
   const html = nodo?.html || "";
   const match = html.match(
@@ -2101,6 +2134,7 @@ module.exports = {
   crearConfigOpenAIPorDefecto,
   normalizarConfigOpenAI,
   parseOpenAIAgentFromNodo,
+  inspeccionarPromptOpenAI,
   ejecutarNodoOpenAIAgent,
   trimChatHistory,
   appendChatHistory,

@@ -309,6 +309,35 @@ async function obtenerPlanUsuario(usuarioId) {
 }
 
 /**
+ * Lectura estricta del plan. No convierte un fallo de Supabase en plan free.
+ * Un error, una fila ausente o la falta de configuración devuelven ok: false.
+ */
+async function leerPlanUsuarioConfiable(usuarioId, deps = {}) {
+  const leer = typeof deps.fetchPlanRow === "function" ? deps.fetchPlanRow : fetchPlanRow;
+  if (!usuarioId) {
+    return { ok: false, motivo: "sin_usuario" };
+  }
+  if (leer === fetchPlanRow && (!SUPABASE_URL || !SUPABASE_KEY)) {
+    return { ok: false, motivo: "sin_config" };
+  }
+  try {
+    const row = await leer(usuarioId);
+    if (!row) {
+      return { ok: false, motivo: "no_encontrado" };
+    }
+    const plan = normalizarPlanUsuario(row);
+    return {
+      ok: true,
+      plan,
+      esAgency: esPlanAgency(plan.plan),
+    };
+  } catch (error) {
+    log("leerPlanUsuarioConfiable:", error.response?.data || error.message);
+    return { ok: false, motivo: "error" };
+  }
+}
+
+/**
  * Capacidad efectiva de contactos. No escribe max_contactos.
  *
  * - Ilimitado (null / -1, p.ej. Agency): se conserva ilimitado.
@@ -418,6 +447,7 @@ module.exports = {
   esFlujosIlimitado,
   esPlanActivo,
   obtenerPlanUsuario,
+  leerPlanUsuarioConfiable,
   obtenerCapacidadEfectivaContactos,
   obtenerLimitesUsuario,
   obtenerUsoUsuario,

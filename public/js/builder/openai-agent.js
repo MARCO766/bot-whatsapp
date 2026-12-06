@@ -8,6 +8,11 @@ window.MacBotOpenAIAgent = (function () {
   let configActiva = crearConfigPorDefecto();
   let renderVisualTimer = null;
   let firmaRutasVisualAnterior = "";
+  const LIMITE_PROMPT_OPENAI = 5000;
+  const techoPromptPorNodo = new Map();
+  const htmlOriginalPorNodo = new Map();
+  let planPromptEstado = "pendiente";
+  let promptAntesDelInput = "";
 
   const PROMPT_PLACEHOLDER =
     "Ejemplo:\n" +
@@ -1091,7 +1096,30 @@ window.MacBotOpenAIAgent = (function () {
     programarLineasNodoOpenAI(nodo);
   }
 
+  function configConocidaEquivale(raw, cfg) {
+    let parsed;
+    try {
+      parsed = JSON.parse(String(raw || "").trim());
+    } catch (e) {
+      return false;
+    }
+    if (!parsed || typeof parsed !== "object") return false;
+    const serial = JSON.stringify(cfg);
+    return (
+      serial === JSON.stringify(sanitizeOpenAIData(parsed, { mode: "draft" })) ||
+      serial === JSON.stringify(sanitizeOpenAIData(parsed, { mode: "persist" }))
+    );
+  }
+
   function escribirOpenAIDataEnNodo(nodo, cfg) {
+    const rec = nodo && nodo.id ? htmlOriginalPorNodo.get(nodo.id) : null;
+    if (
+      rec &&
+      textoDataOpenAI(nodo) === rec.dataRaw &&
+      configConocidaEquivale(rec.dataRaw, cfg)
+    ) {
+      return;
+    }
     const json = JSON.stringify(cfg);
     const box = nodo.querySelector(".openai-agent-data");
     if (box) {
@@ -1905,6 +1933,160 @@ window.MacBotOpenAIAgent = (function () {
     onFormChange();
   }
 
+  function planExento() {
+    return planPromptEstado === "exento";
+  }
+
+  function cargarPlanPrompt() {
+    fetch("/api/planes/mi-plan", { credentials: "same-origin" })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (data) {
+        const nombre = String((data && data.plan && data.plan.nombre) || "")
+          .trim()
+          .toLowerCase();
+        planPromptEstado = nombre === "agency" ? "exento" : "limitado";
+      })
+      .catch(function () {
+        planPromptEstado = "limitado";
+      })
+      .then(function () {
+        actualizarContadorPrompt();
+      });
+  }
+
+  function recordarHtmlOriginal(nodo) {
+    if (!nodo || !nodo.id || htmlOriginalPorNodo.has(nodo.id)) return;
+    const box = nodo.querySelector(".openai-agent-data");
+    htmlOriginalPorNodo.set(nodo.id, {
+      html: String(nodo.innerHTML || ""),
+      dataRaw: box ? String(box.value || box.textContent || "") : "",
+    });
+  }
+
+  function textoDataOpenAI(nodo) {
+    const box = nodo && nodo.querySelector(".openai-agent-data");
+    if (!box) return "";
+    return String(box.value || box.textContent || "");
+  }
+
+  function htmlOriginalSiIntacta(nodo) {
+    if (!nodo || !nodo.id) return null;
+    const rec = htmlOriginalPorNodo.get(nodo.id);
+    if (!rec) return null;
+    if (textoDataOpenAI(nodo) !== rec.dataRaw) return null;
+    return rec.html;
+  }
+
+  function fijarLineaBasePrompt(nodo) {
+    if (!nodo || !nodo.id || techoPromptPorNodo.has(nodo.id)) return;
+    const len = String(leerConfigDeNodo(nodo).openaiPrompt || "").length;
+    techoPromptPorNodo.set(nodo.id, len);
+  }
+
+  function actualizarLineaBaseTrasGuardado() {
+    document.querySelectorAll(".openai-agent-node").forEach(function (nodo) {
+      if (!nodo.id) return;
+      techoPromptPorNodo.set(
+        nodo.id,
+        String(leerConfigDeNodo(nodo).openaiPrompt || "").length
+      );
+    });
+    actualizarContadorPrompt();
+  }
+
+  function techoEfectivo(nodoId) {
+    if (planExento()) return null;
+    const base = nodoId && techoPromptPorNodo.has(nodoId)
+      ? techoPromptPorNodo.get(nodoId)
+      : 0;
+    return base > LIMITE_PROMPT_OPENAI ? base : LIMITE_PROMPT_OPENAI;
+  }
+
+  function longitudPromptPermitida(anterior, siguiente, techo) {
+    if (techo == null) return true;
+    if (siguiente.length <= techo) return true;
+    return siguiente.length <= anterior.length && anterior.length > techo;
+  }
+
+  function clampPromptSiCrece(ta) {
+    if (!ta) return;
+    const techo = techoEfectivo(nodoActivo && nodoActivo.id);
+    const siguiente = ta.value;
+    if (longitudPromptPermitida(promptAntesDelInput, siguiente, techo)) {
+      promptAntesDelInput = ta.value;
+      return;
+    }
+    const pos = ta.selectionStart;
+    ta.value = promptAntesDelInput;
+    const p = Math.min(typeof pos === "number" ? pos : ta.value.length, ta.value.length);
+    try {
+      ta.setSelectionRange(p, p);
+    } catch (e) {}
+  }
+
+  function mensajeExcesoLocal(nodoId, base) {
+    if (base > LIMITE_PROMPT_OPENAI) {
+      return (
+        "No se puede ampliar el prompt del nodo " +
+        nodoId +
+        ". Puedes reducirlo o dejarlo igual."
+      );
+    }
+    return (
+      "El prompt del nodo " +
+      nodoId +
+      " supera el máximo de " +
+      LIMITE_PROMPT_OPENAI +
+      " caracteres."
+    );
+  }
+
+  function excesoPromptEnCanvas() {
+    if (planExento()) return null;
+    const nodos = document.querySelectorAll(".openai-agent-node");
+    for (let i = 0; i < nodos.length; i++) {
+      const nodo = nodos[i];
+      const len = String(leerConfigDeNodo(nodo).openaiPrompt || "").length;
+      const techo = techoEfectivo(nodo.id);
+      if (len > techo) {
+        const base = techoPromptPorNodo.has(nodo.id)
+          ? techoPromptPorNodo.get(nodo.id)
+          : 0;
+        return {
+          nodoId: nodo.id,
+          longitud: len,
+          techo: techo,
+          mensaje: mensajeExcesoLocal(nodo.id, base),
+        };
+      }
+    }
+    return null;
+  }
+
+  function actualizarContadorPrompt() {
+    const el = document.getElementById("openaiAgentPromptCount");
+    const ta = document.getElementById("openaiAgentPrompt");
+    if (!el || !ta) return;
+    const n = ta.value.length;
+    if (planExento()) {
+      el.textContent = String(n);
+      el.classList.remove("oai-prompt-count--over");
+      return;
+    }
+    const techo = techoEfectivo(nodoActivo && nodoActivo.id);
+    el.textContent = n + " / " + techo;
+    el.classList.toggle("oai-prompt-count--over", n > techo);
+  }
+
+  function mostrarAvisoPrompt(texto) {
+    const aviso = document.getElementById("openaiAgentPromptAviso");
+    if (!aviso) return;
+    aviso.textContent = texto || "";
+    aviso.hidden = !texto;
+  }
+
   function renderPanel(nodo) {
     if (!nodo) return;
     nodoActivo = nodo;
@@ -1949,12 +2131,15 @@ window.MacBotOpenAIAgent = (function () {
       '"></div></section>' +
       '<section class="oai-card oai-card--prompt">' +
       '<h5 class="oai-card__title">Prompt del producto</h5>' +
-      '<div class="panel-campo oai-field oai-field--prompt"><label>Instrucciones y datos del producto</label>' +
+      '<div class="panel-campo oai-field oai-field--prompt">' +
+      '<div class="oai-prompt-head"><label for="openaiAgentPrompt">Instrucciones y datos del producto</label>' +
+      '<span id="openaiAgentPromptCount" class="oai-prompt-count" aria-live="polite"></span></div>' +
       '<textarea id="openaiAgentPrompt" class="ia-textarea openai-agent-prompt-area oai-input oai-textarea oai-textarea--prompt" rows="12" placeholder="' +
       esc(PROMPT_PLACEHOLDER) +
       '">' +
       esc(configActiva.openaiPrompt || "") +
-      "</textarea></div></section>" +
+      "</textarea>" +
+      '<p id="openaiAgentPromptAviso" class="oai-prompt-aviso" hidden></p></div></section>' +
       '<section class="oai-card oai-card--media-library">' +
       '<h5 class="oai-card__title">🖼 Biblioteca Multimedia IA</h5>' +
       '<p class="oai-card__hint">Listas de fotos que OpenAI podrá elegir por nombre (sin analizar imágenes).</p>' +
@@ -2002,6 +2187,14 @@ window.MacBotOpenAIAgent = (function () {
       ev.preventDefault();
       guardarDesdePanel(ev);
     });
+    const promptEl = document.getElementById("openaiAgentPrompt");
+    promptAntesDelInput = promptEl ? promptEl.value : "";
+    promptEl?.addEventListener("input", function () {
+      clampPromptSiCrece(promptEl);
+      mostrarAvisoPrompt("");
+      actualizarContadorPrompt();
+    });
+    actualizarContadorPrompt();
     [
       "openaiAgentNombreNodo",
       "openaiAgentScoreMinimo",
@@ -2069,6 +2262,19 @@ window.MacBotOpenAIAgent = (function () {
   function guardarDesdePanel(ev) {
     if (ev?.preventDefault) ev.preventDefault();
     if (!nodoActivo) return;
+    const promptEl = document.getElementById("openaiAgentPrompt");
+    if (promptEl) clampPromptSiCrece(promptEl);
+    const techo = techoEfectivo(nodoActivo.id);
+    const longitudActual = promptEl ? promptEl.value.length : 0;
+    if (techo != null && longitudActual > techo) {
+      const base = techoPromptPorNodo.has(nodoActivo.id)
+        ? techoPromptPorNodo.get(nodoActivo.id)
+        : 0;
+      mostrarAvisoPrompt(mensajeExcesoLocal(nodoActivo.id, base));
+      actualizarContadorPrompt();
+      return;
+    }
+    mostrarAvisoPrompt("");
     if (renderVisualTimer) {
       clearTimeout(renderVisualTimer);
       renderVisualTimer = null;
@@ -2187,8 +2393,12 @@ window.MacBotOpenAIAgent = (function () {
     actualizarHTMLNodo(nodo, crearConfigPorDefecto());
   }
 
-  function refrescarNodoCargado(nodo) {
+  function refrescarNodoCargado(nodo, opts) {
     try {
+      if (opts && opts.lineaBase) {
+        recordarHtmlOriginal(nodo);
+        fijarLineaBasePrompt(nodo);
+      }
       nodo.querySelectorAll(".port.out:not(.openai-agent-port-route)").forEach(function (p) {
         p.remove();
       });
@@ -2199,13 +2409,14 @@ window.MacBotOpenAIAgent = (function () {
           if (typeof editarNodo === "function") editarNodo(nodo.id);
         });
       }
-      actualizarHTMLNodo(nodo, leerConfigDeNodo(nodo));
+      renderVisualNodo(nodo, leerConfigDeNodo(nodo));
     } catch (e) {
       console.warn("OpenAI Agent: error refrescando", e.message);
     }
   }
 
   initPaletteButtonIcon();
+  cargarPlanPrompt();
 
   return {
     crearConfigPorDefecto,
@@ -2216,7 +2427,10 @@ window.MacBotOpenAIAgent = (function () {
     crearNodoEnCanvas,
     initNodoRecienCreado,
     refrescarNodoCargado,
+    htmlOriginalSiIntacta,
     flushPanelToNode,
+    actualizarLineaBaseTrasGuardado,
+    excesoPromptEnCanvas,
     cancelPendingRenderVisual,
     clearPanelActivo,
     getNodoActivo,

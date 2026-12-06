@@ -32,6 +32,11 @@ const {
   hasPersistedMetaAds,
 } = require("../services/flowMetaAdsMeta");
 const rt = require("../services/realtimeService");
+const {
+  validarEscrituraPromptOpenAI,
+  mensajeLimitePromptOpenAI,
+  estadoHttpLimitePrompt,
+} = require("../services/openaiPromptLimit");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
@@ -888,6 +893,19 @@ router.post("/api/flujos/import-json", protegerApi, verificarLimiteNuevoFlujoSie
     const prepared = prepareImportedFlow(req.body);
     if (prepared.error) {
       return res.status(400).json({ ok: false, error: prepared.error });
+    }
+
+    const veredictoPrompt = await validarEscrituraPromptOpenAI({
+      usuarioId,
+      modo: "importacion",
+      nodosEntrantes: prepared.data?.nodos,
+    });
+    if (!veredictoPrompt.ok) {
+      return res.status(estadoHttpLimitePrompt(veredictoPrompt)).json({
+        ok: false,
+        error: mensajeLimitePromptOpenAI(veredictoPrompt, "importacion"),
+        code: veredictoPrompt.code,
+      });
     }
 
     const created = await axios.post(

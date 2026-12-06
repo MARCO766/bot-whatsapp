@@ -584,6 +584,36 @@
   resize: vertical;
 }
 
+.oai-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.oai-prompt-head label {
+  margin-bottom: 0;
+}
+
+.oai-prompt-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #9ca3af;
+  white-space: nowrap;
+}
+
+.oai-prompt-count--over {
+  color: #fca5a5;
+}
+
+.oai-prompt-aviso {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #fca5a5;
+}
+
 /* ═══════════════════════════════════════════════════════════════
    Panel derecho — Agente OpenAI (SaaS dark premium)
    ═══════════════════════════════════════════════════════════════ */
