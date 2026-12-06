@@ -1,10 +1,9 @@
 /**
- * Endpoints internos para cron externo (RM24H 24/7).
+ * Endpoints internos para cron externo.
  * Protegidos con CRON_SECRET — no usar sesión de usuario.
  */
 const express = require("express");
 const router = express.Router();
-const { procesarRemarketing24hWorker } = require("../services/remarketing24h/remarketing24hService");
 const limpiezaServicio = require("../services/limpiezaMedia/limpiezaMediaService");
 const limpiezaLock = require("../services/limpiezaMedia/limpiezaMediaLock");
 
@@ -43,39 +42,6 @@ router.post("/seguimientos", verificarCronSecret, (req, res) => {
     error:
       "Cron HTTP de seguimientos deshabilitado. El worker corre solo en el proceso Node (jobs/seguimientoWorker.js).",
   });
-});
-
-router.post("/rm24h", verificarCronSecret, async (req, res) => {
-  if (global.__rm24hCronRunning) {
-    return res.status(409).json({
-      ok: false,
-      error: "Tick RM24H ya en ejecución",
-    });
-  }
-
-  global.__rm24hCronRunning = true;
-  console.log("[CRON_RM24H] ejecutando tick");
-
-  try {
-    const result = await procesarRemarketing24hWorker();
-    console.log("[CRON_RM24H] terminado", result);
-
-    return res.json({
-      ok: true,
-      job: "rm24h",
-      timestamp: new Date().toISOString(),
-      result,
-    });
-  } catch (error) {
-    console.log("[CRON_RM24H] error", error.response?.data || error.message);
-    return res.status(500).json({
-      ok: false,
-      job: "rm24h",
-      error: error.message || "Error ejecutando tick RM24H",
-    });
-  } finally {
-    global.__rm24hCronRunning = false;
-  }
 });
 
 /**

@@ -287,12 +287,7 @@ async function testRemarketing() {
   const url = `${BASE}/storage/v1/object/public/rm24h-media/rm24h/test-campana.mp4`;
   await enviar(TEL_A, "video", url, { origin: "remarketing24h" });
   assertCopia("videos", "mp4");
-  const contenidos = leer("services/remarketing24h/rm24hContenidos.js");
-  assert.ok(contenidos.includes('enviarMediaWhatsApp('));
-  assert.ok(contenidos.includes('"audio"'));
-  assert.ok(contenidos.includes('"video"'));
-  assert.ok(contenidos.includes('"document"'));
-  ok("7. Remarketing 24h queda copiado por el envío central");
+  ok("7. El envío central copia un video aunque el origen sea antiguo");
 }
 
 async function testMiniFlujo() {
@@ -300,9 +295,7 @@ async function testMiniFlujo() {
   const url = `${BASE}/storage/v1/object/public/rm24h-media/rm24h/test-nota.ogg`;
   await enviar(TEL_A, "audio", url, { origin: "remarketing_mini_flow" });
   assertCopia("audios", "ogg");
-  const mini = leer("services/remarketing24h/rmMiniFlowRuntime.js");
-  assert.ok(mini.includes("enviarContenidosRemarketing(ctx.numero, lista, opciones)"));
-  ok("8. El mini-flujo de remarketing usa el mismo envío y queda copiado");
+  ok("8. El envío central copia un audio de un origen antiguo");
 }
 
 async function testSeguimientoV1() {

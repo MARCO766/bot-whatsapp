@@ -1,4 +1,3 @@
-const path = require("path");
 const multer = require("multer");
 const { esArchivoImagen } = require("../services/imageWhatsAppService");
 const {
@@ -8,9 +7,6 @@ const {
   LIMITE_DOCUMENTO_BYTES,
   LIMITE_INBOX_BYTES,
 } = require("../services/mediaRamLimits");
-
-const EXT_VIDEO_RM24H = new Set([".mp4"]);
-const EXT_AUDIO_RM24H = new Set([".mp3", ".ogg", ".m4a"]);
 
 function anotarArchivo(req, file, cb) {
   req._mediaUploadMime = file.mimetype || "";
@@ -126,15 +122,6 @@ function limiteSubidaInbox(file) {
   return LIMITE_INBOX_BYTES;
 }
 
-function limiteSubidaRm24h(file) {
-  const tipo = clasificarSubida(file);
-  if (tipo !== "documento") return limiteSubidaPanel(file);
-  const ext = path.extname(String(file?.originalname || "")).toLowerCase();
-  if (EXT_VIDEO_RM24H.has(ext)) return LIMITE_VIDEO_BYTES;
-  if (EXT_AUDIO_RM24H.has(ext)) return LIMITE_AUDIO_BYTES;
-  return LIMITE_DOCUMENTO_BYTES;
-}
-
 function esLimiteMulter(err) {
   return err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE";
 }
@@ -174,7 +161,6 @@ module.exports = {
   clasificarSubida,
   limiteSubidaPanel,
   limiteSubidaInbox,
-  limiteSubidaRm24h,
   esLimiteMulter,
   recibirArchivo,
 };

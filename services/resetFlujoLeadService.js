@@ -11,7 +11,6 @@ const {
 } = require("./openaiAgentService");
 const { limpiarIAPaymentReaderStatus } = require("./aiService");
 const { enviarTextoWhatsApp } = require("./whatsappService");
-const repoRm24h = require("./remarketing24h/remarketing24hRepository");
 const {
   cancelarEsperaLectorPagoPorResetbot,
 } = require("./lectorPagoService");
@@ -394,37 +393,6 @@ async function resetearFlujoLead(numero, usuarioId, conexionWhatsappId = null) {
       sesion_creada: false,
       resultado: "omitido_sin_conexion",
     });
-  }
-
-  if (uid) {
-    try {
-      const filaPostEnvioInvalidada = await repoRm24h.invalidarPostEnvioPorResetbot({
-        usuario_id: uid,
-        cliente_numero: num,
-        conexion_whatsapp_id: conexionId,
-      });
-      if (filaPostEnvioInvalidada) {
-        console.log("[RESETBOT_RM24H] guard Motor 1A liberado (post-envío invalidado)", {
-          rm24h_id: filaPostEnvioInvalidada.id,
-          motivo_cancelacion: filaPostEnvioInvalidada.motivo_cancelacion,
-        });
-      }
-
-      const {
-        cancelarRemarketing24hPorResetbot,
-      } = require("./remarketing24h/remarketing24hService");
-      await cancelarRemarketing24hPorResetbot({
-        usuario_id: uid,
-        cliente_numero: num,
-        conexion_whatsapp_id: conexionId,
-      });
-
-    } catch (err) {
-      console.log(
-        "[RESETBOT_RM24H] error:",
-        err.response?.data || err.message
-      );
-    }
   }
 
   if (uid) {

@@ -58,27 +58,11 @@ const {
   iniciarEsperaLectorPago,
   procesarImagenLectorPago,
 } = require("./lectorPagoService");
-const {
-  continuarMiniFlujoRmTrasPagoValido,
-} = require("./remarketing24h/rmMiniFlowRuntime");
 const { esTipoIA, resolverTipoRaw } = require("./seguimiento/detectarTipoNodo");
 const {
   esNodoSeguimiento,
   parseSeguimientoFromHtml,
 } = require("./seguimiento/parseSeguimientoNode");
-const { obtenerConfigRemarketingGlobal } = require("./remarketing24h/parseRemarketingGlobalNode");
-const {
-  iniciarRemarketing24h,
-  resetearRemarketing24h,
-  cancelarRemarketing24h,
-} = require("./remarketing24h/remarketing24hService");
-const repoRm24h = require("./remarketing24h/remarketing24hRepository");
-const {
-  obtenerContextoRemarketingPostEnvio,
-} = require("./remarketing24h/rmContextPostEnvio");
-const {
-  procesarRespuestaRemarketing,
-} = require("./remarketing24h/procesarRespuestaRemarketing");
 const { readTimingFromRow } = require("./conexionRespuestaTimingConfig");
 const {
   aplicarTimingAntesDeRespuestaAutomatica,
@@ -921,23 +905,6 @@ async function ejecutarFlujo(
 
   await enriquecerContextoFlujo(flowContext, numero, usuarioId);
 
-  const rm24h = obtenerConfigRemarketingGlobal(flujoData);
-  if (rm24h?.config) {
-    try {
-      await iniciarRemarketing24h({
-        usuario_id: usuarioId,
-        cliente_numero: numero,
-        conexion_whatsapp_id:
-          flowContext.conexionWhatsappId ?? conexionLineaEntrante ?? null,
-        flujo_id: String(flujoId || ""),
-        flujo_nombre: opts.flujoNombre || null,
-        config: rm24h.config,
-      });
-    } catch (err) {
-      console.log("[RM24H] error al iniciar:", err.response?.data || err.message);
-    }
-  }
-
   console.log(
     "[FLUJO] Inicio ejecución | nodos:",
     nodos.length,
@@ -1262,34 +1229,13 @@ async function ejecutarFlujo(
     }
 
     if (tipoEjecucion === "remarketing_global") {
-      console.log("[RM24H] nodo cerebro omitido en ejecución (no avanza lead):", nodoId);
+      console.log("[RM24H] nodo retirado, se omite sin enviar su configuración:", nodoId);
       await continuarASiguientes(nodoId, visitados, "remarketing_global");
       return;
     }
 
     if (tipoEjecucion === "conversion") {
       await ejecutarNodoConversion(nodo, { visitados });
-
-      if (flujoId && usuarioId) {
-        try {
-          await cancelarRemarketing24h({
-            usuario_id: usuarioId,
-            cliente_numero: numero,
-            conexion_whatsapp_id:
-              flowContext.conexionWhatsappId ?? conexionLineaEntrante ?? null,
-            flujo_id: String(flujoId),
-            motivo: "conversion",
-            flujo_nombre: opts.flujoNombre || null,
-          });
-        } catch (err) {
-          console.log(
-            "[RM24H] conversión detectada pendiente de conexión:",
-            err.response?.data || err.message
-          );
-        }
-      } else {
-        console.log("[RM24H] conversión detectada pendiente de conexión (sin flujoId)");
-      }
 
       await continuarASiguientes(nodoId, visitados, "conversion");
       return;
@@ -2380,150 +2326,14 @@ async function procesarMensajeEntrante(
         await enviarTextoWhatsApp(numero, lecturaPago.mensaje, opEnvio);
       }
       if (lecturaPago.valido && lecturaPago.continuarFlujoRm) {
-        await continuarMiniFlujoRmTrasPagoValido({
-          rm24hId: lecturaPago.rm24h_id,
-          usuarioId,
-          clienteNumero: numero,
-          conexionWhatsappId:
-            lecturaPago.conexionWhatsappId || conexionWhatsappIdEntrante,
+        console.log("[RM24H] pago de remarketing retirado, sin mini flujo ni reanudación del flujo normal", {
+          rm24h_id: lecturaPago.rm24h_id || null,
         });
       } else if (lecturaPago.valido && lecturaPago.continuarFlujo) {
         await continuarFlujoDesdeLectorPago(numero, usuarioId, lecturaPago);
       }
       return true;
     }
-  }
-
-  const conexionEntrante = opts.conexionWhatsappId || null;
-  let rmContext = null;
-  try {
-    rmContext = await obtenerContextoRemarketingPostEnvio({
-      usuarioId,
-      clienteNumero: numero,
-      conexionWhatsappId: conexionEntrante,
-    });
-    if (rmContext?.fila?.id) {
-      const policyMode = rmContext.policy?.mode;
-
-      if (policyMode === "allow_normal_triggers") {
-        console.log(
-          "[RM_CONTEXT] allow_normal_triggers: intentando activador normal",
-          {
-            lead: numero,
-            usuario: usuarioId,
-            conexion_whatsapp_id: conexionEntrante,
-            rm24h_id: rmContext.fila.id,
-            flujo_id: rmContext.flujo_id,
-            texto: textoDebug.slice(0, 80),
-          }
-        );
-
-        const activadorPrioritario = await buscarYEjecutarActivador(
-          numero,
-          texto,
-          usuarioId,
-          messageId,
-          opts.conexionWhatsappId || null,
-          {
-            esPrimerMensaje: opts.esPrimerMensaje,
-            ctwaAdId: opts.ctwaAdId,
-            ...timingOptsFlujo,
-          }
-        );
-
-        if (activadorPrioritario) {
-          try {
-            const filaInvalidada = await repoRm24h.invalidarPostEnvioPorResetbot({
-              usuario_id: usuarioId,
-              cliente_numero: numero,
-              conexion_whatsapp_id: opts.conexionWhatsappId ?? null,
-            });
-            console.log("[RM_CONTEXT] activador normal encontrado, cerrando RM", {
-              rm24h_id: filaInvalidada?.id || rmContext.fila.id,
-              lead: numero,
-              usuario: usuarioId,
-              conexion_whatsapp_id: opts.conexionWhatsappId ?? null,
-            });
-          } catch (errInv) {
-            console.log(
-              "[RM_CONTEXT] error cerrando contexto RM tras activador normal:",
-              errInv.response?.data || errInv.message
-            );
-          }
-          return true;
-        }
-
-        console.log(
-          "[RM_CONTEXT] sin activador normal, procesando mini flujo RM",
-          {
-            lead: numero,
-            usuario: usuarioId,
-            conexion_whatsapp_id: conexionEntrante,
-            rm24h_id: rmContext.fila.id,
-            flujo_id: rmContext.flujo_id,
-            texto: textoDebug.slice(0, 80),
-          }
-        );
-        await procesarRespuestaRemarketing({
-          numero,
-          texto,
-          usuarioId,
-          conexionWhatsappId: conexionEntrante,
-          fila: rmContext.fila,
-          policy: rmContext.policy,
-        });
-        return true;
-      }
-
-      if (
-        rmContext.policy?.mode === "time_window" &&
-        !rmContext.bloquearActivadores
-      ) {
-        console.log(
-          "[RM_CONTEXT] time_window expired: continuando a activador normal",
-          {
-            lead: numero,
-            usuario: usuarioId,
-            conexion_whatsapp_id: conexionEntrante,
-            rm24h_id: rmContext.fila.id,
-            flujo_id: rmContext.flujo_id,
-            disparado_en: rmContext.disparado_en,
-            duration: rmContext.policy?.duration,
-          }
-        );
-      } else if (rmContext.bloquearActivadores) {
-        console.log("[RM_CONTEXT] Lead en remarketing, bloqueando activadores normales", {
-          lead: numero,
-          usuario: usuarioId,
-          conexion_whatsapp_id: conexionEntrante,
-          rm24h_id: rmContext.fila?.id,
-          flujo_id: rmContext.flujo_id,
-          policy_mode: rmContext.policy?.mode,
-          disparado_en: rmContext.disparado_en,
-        });
-        console.log("[CTWA_ROUTING]", {
-          evento: "detenido",
-          motivo: "remarketing",
-          usuario_id: usuarioId,
-          conexion_whatsapp_id: conexionEntrante,
-          flujo_id: rmContext.flujo_id,
-        });
-        await procesarRespuestaRemarketing({
-          numero,
-          texto,
-          usuarioId,
-          conexionWhatsappId: conexionEntrante,
-          fila: rmContext.fila,
-          policy: rmContext.policy,
-        });
-        return true;
-      }
-    }
-  } catch (err) {
-    console.log(
-      "[RM_CONTEXT] error evaluando contexto post-envío:",
-      err.response?.data || err.message
-    );
   }
 
   console.log("[FLUJO] sin sesión IA pendiente → buscar activador");
@@ -2539,18 +2349,6 @@ async function procesarMensajeEntrante(
       ...timingOptsFlujo,
     }
   );
-  if (!activadorEjecutado && usuarioId && numero) {
-    try {
-      await resetearRemarketing24h({
-        usuario_id: usuarioId,
-        cliente_numero: numero,
-        conexion_whatsapp_id: opts.conexionWhatsappId ?? null,
-      });
-    } catch (err) {
-      console.log("[RM24H] error al resetear por respuesta:", err.response?.data || err.message);
-    }
-  }
-
   return activadorEjecutado;
 }
 

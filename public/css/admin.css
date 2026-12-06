@@ -456,7 +456,7 @@ overflow:hidden;
   gap:6px;
 }
 
-/* Fallback visual solo dentro de .node-actions (lector, rm24, etc.) */
+/* Fallback visual solo dentro de .node-actions */
 .node-actions .edit-node,
 .node-actions .delete-node{
 

@@ -151,7 +151,6 @@ function testOtrosModulosNoTienenLaMarca() {
     "services/openaiAgentService.js",
     "services/seguimiento/executeSeguimiento.js",
     "services/seguimientoV2/seguimientoV2Sender.js",
-    "services/remarketing24h/rm24hContenidos.js",
   ];
   for (const archivo of archivos) {
     const texto = fs.readFileSync(path.join(__dirname, "..", archivo), "utf8");
@@ -162,7 +161,7 @@ function testOtrosModulosNoTienenLaMarca() {
     enlaceImagenInboxListo({ origen: "seguimiento_v2", segv2EnlaceListo: true }, JPEG, "image"),
     false
   );
-  ok("flujos, agente, seguimientos y remarketing no activan la excepción");
+  ok("flujos, agente y seguimientos no activan la excepción");
 }
 
 async function testLaMarcaSaleDelBackend() {

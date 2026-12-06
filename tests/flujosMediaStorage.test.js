@@ -249,11 +249,9 @@ function testSeparacionDeBuckets() {
   const webhook = leer("routes/webhook.js");
   const whatsapp = leer("services/whatsappService.js");
   const segv2 = leer("services/seguimientoV2/seguimientoV2MediaStorage.js");
-  const rm24 = leer("services/rm24hMediaStorage.js");
   const reglas = leer("services/limpiezaMedia/reglas.js");
   const limpieza = leer("services/limpiezaMedia/limpiezaMediaService.js");
   const segv2Front = leer("public/js/builder/seguimiento-v2.js");
-  const rmFront = leer("public/js/builder/remarketing-global.js");
   const openai = leer("public/js/builder/openai-agent.js");
   const contenido = leer("public/js/builder/contenido.js");
   const seguimiento = leer("public/js/builder/seguimiento.js");
@@ -261,7 +259,8 @@ function testSeparacionDeBuckets() {
   assert.strictEqual(flows.split("subirMediaFlujo(").length - 1, 2);
   assert.strictEqual(flows.split("/storage/v1/object/archivos/").length - 1, 0);
   assert.strictEqual(flows.split("/storage/v1/object/public/archivos/").length - 1, 0);
-  assert.ok(flows.includes("subirArchivoRm24hMedia"));
+  assert.ok(!flows.includes("subirArchivoRm24hMedia"));
+  assert.ok(!flows.includes("/subir-rm24h-media"));
   assert.ok(flows.includes("subirMediaConversacion"));
   assert.ok(flows.includes('direccion: "saliente"'));
   assert.ok(!flows.includes("`whatsapp/${req.session.usuario.id}/${nombreArchivo}`"));
@@ -276,14 +275,11 @@ function testSeparacionDeBuckets() {
   assert.ok(segv2.includes('const BUCKET = "seguimiento-v2-media"'));
   assert.ok(segv2.includes('const BUCKET_COPIA_CONVERSACION = "archivos"'));
   assert.ok(!segv2.includes("flujos-media"));
-  assert.ok(rm24.includes('const BUCKET = "rm24h-media"'));
-  assert.ok(!rm24.includes("flujos-media"));
   assert.ok(reglas.includes('"seguimiento-v2-media", "rm24h-media"'));
   assert.ok(!reglas.includes("flujos-media"));
   assert.ok(!limpieza.includes("flujos-media"));
 
   assert.ok(segv2Front.includes('const UPLOAD_ENDPOINT = "/api/seguimiento-v2/upload-media"'));
-  assert.ok(rmFront.includes('const RM24H_BUCKET = "rm24h-media"'));
   assert.ok(openai.includes('const UPLOAD_BIBLIOTECA_ENDPOINT = "/subir-imagen-nodo-flujo"'));
   assert.ok(!openai.includes("/api/seguimiento-v2/upload-media"));
   assert.ok(contenido.includes('xhr.open("POST", "/subir-imagen-nodo-flujo")'));
@@ -291,7 +287,7 @@ function testSeparacionDeBuckets() {
   assert.ok(seguimiento.includes('fetch("/subir-archivo"'));
   assert.ok(leer("services/flowService.js").includes("enviarMediaWhatsApp(numero, tipo, url, caption, opEnvio)"));
   assert.ok(!leer("services/flowService.js").includes("flujos-media"));
-  ok("inbox, webhook, seguimiento v2, rm24h y la limpieza siguen en sus buckets");
+  ok("inbox, webhook, seguimiento v2 y la limpieza siguen en sus buckets");
 }
 
 async function main() {

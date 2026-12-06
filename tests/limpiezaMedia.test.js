@@ -1111,8 +1111,9 @@ function testRutaCron() {
   const router = require("../routes/internalCronApi");
   const paths = router.stack.filter((layer) => layer.route).map((layer) => layer.route.path);
   assert.ok(paths.includes("/limpieza-media"));
-  assert.ok(paths.includes("/rm24h"));
-  ok("ruta de cron registrada");
+  assert.ok(paths.includes("/seguimientos"));
+  assert.ok(!paths.includes("/rm24h"));
+  ok("ruta de cron de limpieza registrada");
 }
 
 function testIlikeEscapado() {

@@ -280,7 +280,6 @@ function testOtrosModulosNoTocados() {
   const root = path.join(__dirname, "..");
   const prohibidos = [
     "services/seguimiento/executeSeguimiento.js",
-    "services/remarketing24h/executeRemarketing24h.js",
     "services/whatsapp24hGuard.js",
     "services/whatsappService.js",
     "services/conversaciones/botPauseService.js",

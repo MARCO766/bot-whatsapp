@@ -54,7 +54,6 @@ ${builder ? '<link rel="stylesheet" href="/css/seguimiento.css"><link rel="style
     <button type="button" class="menu-nodo-btn menu-nodo-btn-openai-agent" onclick="agregarNodoOpenAIAgent()"><span class="menu-nodo-btn-openai-agent__icon" aria-hidden="true"></span> Agente OpenAI</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-seguimiento-v2" onclick="agregarNodoSeguimientoV2()">🔒 Seguimiento CRM V2</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-remarketing-crm" onclick="agregarNodoRemarketingCrm()">📣 Remarketing</button>
-    <button type="button" class="menu-nodo-btn menu-nodo-btn-rm24h" onclick="agregarNodoRemarketingGlobal()">🔥 Remarketing 24h</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-espera" onclick="agregarNodo('espera')">⏳ Espera</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-etiqueta" onclick="agregarNodo('etiqueta')">🏷️ Etiqueta</button>
     <button type="button" class="menu-nodo-btn menu-nodo-btn-conversion" onclick="agregarNodo('conversion')">💰 Conversión</button>
@@ -755,7 +754,6 @@ ${tab === "flujos" && builder ? `
 </script>
 ${builder ? `
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-<script src="/js/builder/remarketing-global.js"></script>
 <script src="/js/builder/seguimiento-api.js"></script>
 <script src="/js/builder/seguimiento.js"></script>
 <script src="/js/builder/seguimiento-v2.js"></script>

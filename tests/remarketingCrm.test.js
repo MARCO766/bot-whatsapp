@@ -480,7 +480,7 @@ async function testConversionesYEjecucion() {
   const bloqueRm = flow.slice(rmStart, svStart);
   const bloqueSv = flow.slice(svStart, flow.indexOf('if (tipoEjecucion === "seguimiento")', svStart));
 
-  assert.ok(bloqueConversion.includes("cancelarRemarketing24h"));
+  assert.ok(!bloqueConversion.includes("cancelarRemarketing24h"));
   assert.ok(!bloqueConversion.includes("programarRemarketingCrmEnFlujo"));
   assert.ok(!bloqueConversion.includes("cancelarSeguimientosV2"));
   assert.ok(bloqueConversion.includes('continuarASiguientes(nodoId, visitados, "conversion")'));

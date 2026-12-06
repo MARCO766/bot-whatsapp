@@ -61,12 +61,10 @@ function testSeguimientosSinTiming() {
   ok("seguimientos programados sin timing");
 }
 
-function testRemarketingContenidosSinTiming() {
+function testRemarketingContenidosRetirado() {
   const rel = "services/remarketing24h/rm24hContenidos.js";
-  if (fs.existsSync(path.join(ROOT, rel))) {
-    assertNoTimingRuntime(rel);
-  }
-  ok("remarketing contenidos programados sin timing");
+  assert.ok(!fs.existsSync(path.join(ROOT, rel)));
+  ok("el envío antiguo de remarketing 24h ya no está en el runtime");
 }
 
 function testFlowServiceGateExplicito() {
@@ -96,7 +94,7 @@ function testWebhookPasaTimingNoDisparaSolo() {
 testWhatsappServiceSinTiming();
 testInboxManualSinTiming();
 testSeguimientosSinTiming();
-testRemarketingContenidosSinTiming();
+testRemarketingContenidosRetirado();
 testFlowServiceGateExplicito();
 testWebhookPasaTimingNoDisparaSolo();
 
