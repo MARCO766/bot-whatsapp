@@ -386,6 +386,12 @@ async function resolverPaymentReaderIA(config, opts = {}, chatScope = {}) {
 
   const nombresReferencia =
     recolectarNombresReferenciaPayment(rutasPaymentReader);
+  const paisFlujo =
+    opts.paisFlujo &&
+    typeof opts.paisFlujo === "object" &&
+    !Array.isArray(opts.paisFlujo)
+      ? opts.paisFlujo
+      : null;
 
   let ocrResult;
   try {
@@ -395,6 +401,7 @@ async function resolverPaymentReaderIA(config, opts = {}, chatScope = {}) {
       filename: opts.filename || null,
       messageType: opts.messageType || null,
       nombresReferencia,
+      pais: paisFlujo,
     });
   } catch (error) {
     setIAPaymentReaderStatus(usuarioId, conexionWhatsappId, numero, "waiting");
@@ -416,7 +423,9 @@ async function resolverPaymentReaderIA(config, opts = {}, chatScope = {}) {
 
   const ganadora = evaluarRutasPaymentReaderContraLectura(
     rutasPaymentReader,
-    ocrResult.lectura
+    ocrResult.lectura,
+    {},
+    paisFlujo
   );
 
   if (ganadora) {

@@ -1790,7 +1790,11 @@ async function ejecutarFlujo(
                 )
             : null,
         },
-        { resume: resumeIA, ...mediaOptsIA }
+        {
+          resume: resumeIA,
+          ...mediaOptsIA,
+          paisFlujo: copiarPaisDelFlujo(flujoData),
+        }
       );
 
       if (flowContext.iaPaymentReaderReply && flowContext.iaPausar) {
