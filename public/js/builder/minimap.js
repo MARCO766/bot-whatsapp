@@ -12,7 +12,6 @@
   const NODE_COLORS = {
     inicio: { fill: "#39ff14", stroke: "#ecfccb" },
     openai_agent: { fill: "#8b5cf6", stroke: "#ddd6fe" },
-    ia_pro: { fill: "#a78bfa", stroke: "#ede9fe" },
     ia: { fill: "#38bdf8", stroke: "#e0f2fe" },
     lector_pago: { fill: "#f59e0b", stroke: "#fef3c7" },
     conversion: { fill: "#22c55e", stroke: "#bbf7d0" },

@@ -9,7 +9,7 @@ const { parseIAFromNodo, esConfigRouterLocal } = require("./aiService");
 const { guardarSesionIAPendiente, logChatHistorySource } = require("./iaFlowSession");
 const { limpiarRutasContexto } = require("./openaiAgentService");
 
-const ETIQUETAS_RUTA_IA = new Set(["openai_agent", "ia_pro", "ia"]);
+const ETIQUETAS_RUTA_IA = new Set(["openai_agent", "ia"]);
 
 const TIPOS_NODO_BLOQUEADOS_REVISITA = new Set([
   "inicio",
@@ -23,7 +23,7 @@ const TIPOS_NODO_BLOQUEADOS_REVISITA = new Set([
 function esNodoIAReentrable(nodo) {
   if (!nodo) return false;
   const tipo = detectarTipoNodo(nodo);
-  if (tipo === "openai_agent" || tipo === "ia_pro") return true;
+  if (tipo === "openai_agent") return true;
   if (tipo === "ia") {
     return esConfigRouterLocal(parseIAFromNodo(nodo));
   }

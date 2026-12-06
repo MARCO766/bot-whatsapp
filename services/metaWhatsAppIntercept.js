@@ -28,7 +28,6 @@ function inferirOrigen(stack) {
   if (s.includes("rm24hContenidos") || s.includes("remarketing24h")) return "remarketing24h";
   if (s.includes("lectorPagoService")) return "lector_pago";
   if (s.includes("openaiAgentService")) return "openai_agent";
-  if (s.includes("iaProService")) return "ia_pro";
   if (s.includes("aiService")) return "ia";
   return "desconocido";
 }

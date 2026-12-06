@@ -401,16 +401,6 @@ function cargarFlujoGuardado(){
     }
   });
 
-  document.querySelectorAll(".ia-pro-node").forEach((nodo) => {
-    try {
-      if(window.MacBotIAPro){
-        window.MacBotIAPro.refrescarNodoCargado(nodo);
-      }
-    } catch (e) {
-      console.warn("IA Pro: error al refrescar nodo cargado", e);
-    }
-  });
-
   document.querySelectorAll(".ia-node").forEach((nodo) => {
     try {
       if(window.MacBotIA){
@@ -532,12 +522,6 @@ function agregarNodo(tipo){
   if(tipo === "openai_agent" && window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.crearNodoEnCanvas){
     registrarHistorialBuilder();
     window.MacBotOpenAIAgent.crearNodoEnCanvas();
-    return;
-  }
-
-  if(tipo === "ia_pro" && window.MacBotIAPro && window.MacBotIAPro.crearNodoEnCanvas){
-    registrarHistorialBuilder();
-    window.MacBotIAPro.crearNodoEnCanvas();
     return;
   }
 
@@ -1039,11 +1023,9 @@ function esNodoIaOrigen(node){
   if(!node) return false;
   return (
     node.classList.contains("ia-node") ||
-    node.classList.contains("ia-pro-node") ||
     node.classList.contains("openai-agent-node") ||
     node.classList.contains("node-ia") ||
     node.dataset.tipo === "ia" ||
-    node.dataset.tipo === "ia_pro" ||
     node.dataset.tipo === "openai_agent"
   );
 }
@@ -2116,7 +2098,6 @@ function esNodoDuplicable(nodo){
   const tiposSoportados = [
     "contenido",
     "ia",
-    "ia_pro",
     "openai_agent",
     "espera",
     "etiqueta",
@@ -2132,7 +2113,6 @@ function esNodoDuplicable(nodo){
   return (
     nodo.classList.contains("content-node") ||
     (nodo.classList.contains("ia-node") && !nodo.classList.contains("ia-pro-node")) ||
-    nodo.classList.contains("ia-pro-node") ||
     nodo.classList.contains("openai-agent-node") ||
     nodo.classList.contains("node-espera") ||
     nodo.classList.contains("node-etiqueta") ||
@@ -2153,7 +2133,6 @@ function sincronizarPanelSiEsNodoActivo(nodo){
     (window.MacBotSeguimientoV2 && window.MacBotSeguimientoV2.getNodoActivo && window.MacBotSeguimientoV2.getNodoActivo()?.id === id) ||
     (window.MacBotContenido && window.MacBotContenido.getNodoActivo && window.MacBotContenido.getNodoActivo()?.id === id) ||
     (window.MacBotIA && window.MacBotIA.getNodoActivo && window.MacBotIA.getNodoActivo()?.id === id) ||
-    (window.MacBotIAPro && window.MacBotIAPro.getNodoActivo && window.MacBotIAPro.getNodoActivo()?.id === id) ||
     (window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.getNodoActivo && window.MacBotOpenAIAgent.getNodoActivo()?.id === id) ||
     (window.MacBotLectorPago && window.MacBotLectorPago.getNodoActivo && window.MacBotLectorPago.getNodoActivo()?.id === id);
 
@@ -2212,13 +2191,6 @@ function inicializarNodoTrasDuplicar(nodo){
     if(tipo === "openai_agent" || className.includes("openai-agent-node")){
       if(window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.refrescarNodoCargado){
         window.MacBotOpenAIAgent.refrescarNodoCargado(nodo);
-      }
-      return;
-    }
-
-    if(tipo === "ia_pro" || className.includes("ia-pro-node")){
-      if(window.MacBotIAPro && window.MacBotIAPro.refrescarNodoCargado){
-        window.MacBotIAPro.refrescarNodoCargado(nodo);
       }
       return;
     }
@@ -3453,9 +3425,6 @@ function abrirPanelNodo(nodo){
     if(window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.clearPanelActivo){
       window.MacBotOpenAIAgent.clearPanelActivo();
     }
-    if(window.MacBotIAPro && window.MacBotIAPro.clearPanelActivo){
-      window.MacBotIAPro.clearPanelActivo();
-    }
     if(window.MacBotIA && window.MacBotIA.clearPanelActivo){
       window.MacBotIA.clearPanelActivo();
     }
@@ -3511,11 +3480,6 @@ function abrirPanelNodo(nodo){
 
   if(window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.esNodoOpenAIAgent(nodo)){
     window.MacBotOpenAIAgent.renderPanel(nodo);
-    return;
-  }
-
-  if(window.MacBotIAPro && window.MacBotIAPro.esNodoIAPro(nodo)){
-    window.MacBotIAPro.renderPanel(nodo);
     return;
   }
 
@@ -3915,9 +3879,6 @@ function cerrarPanelNodo(opts){
   if(window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.clearPanelActivo){
     window.MacBotOpenAIAgent.clearPanelActivo();
   }
-  if(window.MacBotIAPro && window.MacBotIAPro.clearPanelActivo){
-    window.MacBotIAPro.clearPanelActivo();
-  }
   if(window.MacBotIA && window.MacBotIA.clearPanelActivo){
     window.MacBotIA.clearPanelActivo();
   }
@@ -3972,9 +3933,6 @@ function sincronizarPanelAntesDeSnapshot(opts){
 
   if(window.MacBotOpenAIAgent && window.MacBotOpenAIAgent.flushPanelToNode){
     window.MacBotOpenAIAgent.flushPanelToNode(openaiFlushOpts);
-  }
-  if(window.MacBotIAPro && window.MacBotIAPro.flushPanelToNode){
-    window.MacBotIAPro.flushPanelToNode();
   }
   if(window.MacBotIA && window.MacBotIA.flushPanelToNode){
     window.MacBotIA.flushPanelToNode();
@@ -4146,20 +4104,6 @@ function restaurarSnapshotBuilder(snapshot){
         }
       } catch (err) {
         console.warn("OpenAI Agent: error al restaurar nodo", err.message);
-      }
-    }
-
-    if(
-      (item.className && item.className.includes("ia-pro-node")) ||
-      item.tipo === "ia_pro" ||
-      (item.html && item.html.includes("ia-pro-data"))
-    ){
-      try{
-        if(window.MacBotIAPro){
-          window.MacBotIAPro.refrescarNodoCargado(nodo);
-        }
-      } catch (err) {
-        console.warn("IA Pro: error al restaurar nodo", err.message);
       }
     }
 

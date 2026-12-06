@@ -5,7 +5,6 @@
 
 const axios = require("axios");
 const { cerrarSesionOpenAICompleta, limpiarSesionIAPendiente } = require("./iaFlowSession");
-const { limpiarLastReplies: limpiarLastRepliesPro } = require("./iaProService");
 const {
   limpiarLastReplies: limpiarLastRepliesOpenAI,
   limpiarPaymentReaderStatus,
@@ -373,7 +372,6 @@ async function resetearFlujoLead(numero, usuarioId, conexionWhatsappId = null) {
 
   if (conexionId) {
     await cerrarSesionOpenAICompleta(uid, conexionId, num, "resetbot");
-    limpiarLastRepliesPro(uid, conexionId, num);
     limpiarLastRepliesOpenAI(uid, conexionId, num);
     limpiarPaymentReaderStatus(uid, conexionId, num);
     limpiarIAPaymentReaderStatus(uid, conexionId, num);

@@ -26,7 +26,6 @@ const {
   parseIAFromNodo,
   absorberMensajeIAPaymentReaderValidating,
 } = require("./aiService");
-const { ejecutarNodoIAPro, parseIAProFromNodo } = require("./iaProService");
 const {
   ejecutarNodoOpenAIAgent,
   trimChatHistory,
@@ -955,7 +954,7 @@ async function ejecutarFlujo(
         c.source === nodoId ||
         c.sourceNode === nodoId
     );
-    if (!salientes.length && (etiqueta === "ia" || etiqueta === "ia_pro" || etiqueta === "IA")) {
+    if (!salientes.length && (etiqueta === "ia" || etiqueta === "IA")) {
       console.warn("⚠️ Nodo IA sin conexión saliente");
       return;
     }
@@ -976,7 +975,7 @@ async function ejecutarFlujo(
 
     let siguientes = obtenerSiguientesNodos(conexiones, nodoId);
 
-    if (etiqueta === "ia" || etiqueta === "ia_pro") {
+    if (etiqueta === "ia") {
       console.log(
         "🔌 CONEXIONES DESDE IA:",
         conexiones
@@ -1026,7 +1025,7 @@ async function ejecutarFlujo(
 
     if (!ids.length) {
       console.log("[FLUJO] Sin siguiente nodo:", nodoId, etiqueta ? "(" + etiqueta + ")" : "");
-      if (etiqueta === "ia" || etiqueta === "ia_pro") {
+      if (etiqueta === "ia") {
         console.warn("⚠️ Nodo IA sin conexión saliente");
       }
       // Auditoría flow_sessions — no decide el runtime
@@ -1041,8 +1040,8 @@ async function ejecutarFlujo(
       return;
     }
 
-    if (etiqueta === "ia" || etiqueta === "ia_pro") {
-      logConexionesSalientes(nodoId, etiqueta === "ia_pro" ? "IA Pro" : "IA");
+    if (etiqueta === "ia") {
+      logConexionesSalientes(nodoId, "IA");
       console.log("[IA PATH DEBUG] nodo destino:", ids.join(", "));
       console.log("➡️ SIGUIENTE NODO IA:", ids.join(", "));
     }
@@ -1656,89 +1655,7 @@ async function ejecutarFlujo(
     }
 
     if (tipoEjecucion === "ia_pro") {
-      const resumeIA = !!opts.iaResume;
-
-      flowContext = await ejecutarNodoIAPro(
-        nodo,
-        {
-          ...flowContext,
-          numero,
-          from: numero,
-          telefono: numero,
-          usuarioId,
-          chat_history: flowContext.chat_history || [],
-          mensaje: resumeIA
-            ? opts.mensajeResume ||
-              flowContext.ultimo_mensaje ||
-              flowContext.ultimoMensaje ||
-              ""
-            : "",
-          texto: resumeIA
-            ? opts.mensajeResume ||
-              flowContext.ultimo_mensaje ||
-              flowContext.ultimoMensaje ||
-              ""
-            : "",
-          body: resumeIA
-            ? opts.mensajeResume ||
-              flowContext.ultimo_mensaje ||
-              flowContext.ultimoMensaje ||
-              ""
-            : "",
-        },
-        { resume: resumeIA }
-      );
-
-      if (flowContext.iaProPausar && !resumeIA) {
-        guardarSesionIAPendiente({
-          usuarioId,
-          conexionWhatsappId: flowContext.conexionWhatsappId,
-          numero,
-          flujoId,
-          nodoId,
-          visitados: Array.from(visitados),
-          flowContext: {
-            ...flowContext,
-            ultimo_mensaje: "",
-          },
-        });
-        console.log("[FLUJO] IA Pro en espera — nodo:", nodoId);
-        return;
-      }
-
-      const routeHandle =
-        flowContext.iaProRouteId ||
-        flowContext.iaRouteId ||
-        flowContext.route ||
-        null;
-
-      if (flowContext.iaProPausar && resumeIA && !routeHandle) {
-        guardarSesionIAPendiente({
-          usuarioId,
-          conexionWhatsappId: flowContext.conexionWhatsappId,
-          numero,
-          flujoId,
-          nodoId,
-          visitados: Array.from(visitados),
-          flowContext: {
-            ...flowContext,
-            ultimo_mensaje: "",
-          },
-        });
-        console.log("⏸️ IA PRO sigue esperando");
-        return;
-      }
-
-      if (resumeIA && routeHandle) {
-        limpiarSesionIAPendiente(usuarioId, flowContext.conexionWhatsappId, numero);
-        logConexionesSalientes(nodoId, "IA Pro");
-        await continuarASiguientes(nodoId, visitados, "ia_pro", routeHandle);
-        return;
-      }
-
-      if (resumeIA) {
-        limpiarSesionIAPendiente(usuarioId, flowContext.conexionWhatsappId, numero);
-      }
+      console.log("[FLUJO] Nodo Agente IA Pro retirado — ejecución detenida:", nodoId);
       return;
     }
 

@@ -35,7 +35,6 @@ const BENEFICIOS_MACBOT = [
   "Etiquetas",
   "Métricas básicas",
   "IA avanzada",
-  "Agente IA Pro",
   "OpenAI Node",
   "Métricas avanzadas",
   "Dashboard de ventas",

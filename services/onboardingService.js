@@ -6,7 +6,7 @@ const axios = require("axios");
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
 
-const IA_NODE_TYPES = new Set(["ia", "ia_pro", "openai_agent"]);
+const IA_NODE_TYPES = new Set(["ia", "openai_agent"]);
 
 const CHECKLIST_IDS = [
   "crear_cuenta",
@@ -153,4 +153,5 @@ module.exports = {
   contarConexionesWhatsapp,
   obtenerEstadoOnboarding,
   marcarBienvenidaMostrada,
+  flujoTieneNodoIA,
 };
