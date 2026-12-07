@@ -411,10 +411,23 @@ async function resetearFlujoLead(numero, usuarioId, conexionWhatsappId = null) {
   }
 
   if (uid) {
+    const {
+      cancelarRemarketingPorResetbot,
+      cancelarSeguimientosV2PorResetbot,
+    } = require("./seguimientoV2/seguimientoV2CancelOnResetbot");
     try {
-      const {
-        cancelarSeguimientosV2PorResetbot,
-      } = require("./seguimientoV2/seguimientoV2CancelOnResetbot");
+      await cancelarRemarketingPorResetbot({
+        usuarioId: uid,
+        numero: num,
+        conexionWhatsappId: conexionId,
+      });
+    } catch (err) {
+      console.log(
+        "[RESETBOT_CANCEL_REMARKETING] error:",
+        err.response?.data || err.message
+      );
+    }
+    try {
       await cancelarSeguimientosV2PorResetbot({
         usuarioId: uid,
         numero: num,

@@ -362,6 +362,56 @@ async function obtenerCampanaActiva({
   };
 }
 
+/**
+ * Cancela Remarketing CRM de una sola clave que sigue pendiente o en
+ * procesamiento y que Meta todavía no aceptó. No toca otras familias
+ * ni filas enviado, fallido, respondido o cancelado.
+ */
+async function cancelarRemarketingActivoPorClave({
+  usuarioId,
+  numero,
+  conexionWhatsappId,
+  motivo = "resetbot",
+} = {}) {
+  const conexion = normalizarConexionId(conexionWhatsappId);
+  const cliente = numero != null ? String(numero).trim() : "";
+  const usuario = usuarioId != null ? String(usuarioId).trim() : "";
+
+  if (!usuario || !cliente || !conexion) {
+    return [];
+  }
+
+  const ahora = nowUtc();
+  const estados = ESTADOS_ACTIVOS_V2.join(",");
+  const response = await axios.patch(
+    `${SUPABASE_URL}/rest/v1/${TABLA}?` +
+      `${filtrosClaveTriple({
+        usuarioId: usuario,
+        numero: cliente,
+        conexionWhatsappId: conexion,
+      })}` +
+      `&familia=eq.${encodeURIComponent(FAMILIA_REMARKETING)}` +
+      `&estado=in.(${estados})` +
+      `&meta_message_id=is.null`,
+    {
+      estado: ESTADOS_SEGUIMIENTO_V2.CANCELADO,
+      cancelado_en: ahora,
+      updated_at: ahora,
+      error_detalle: motivo || "resetbot",
+    },
+    { headers: headers({ Prefer: "return=representation" }) }
+  );
+
+  return (response.data || []).filter(
+    (row) =>
+      String(row.familia || "") === FAMILIA_REMARKETING &&
+      String(row.usuario_id || "") === usuario &&
+      String(row.cliente_numero || "") === cliente &&
+      normalizarConexionId(row.conexion_whatsapp_id) === conexion &&
+      (row.meta_message_id == null || String(row.meta_message_id).trim() === "")
+  );
+}
+
 module.exports = {
   insertarPasos,
   obtenerPendientesVencidos,
@@ -375,6 +425,7 @@ module.exports = {
   cancelarPasosPorIds,
   insertarLog,
   obtenerCampanaActiva,
+  cancelarRemarketingActivoPorClave,
   normalizarConexionId,
   filtrosClaveTriple,
   familiaDeConsulta,
