@@ -284,8 +284,10 @@ async function testDecisiones() {
       },
     ]
   );
-  assert.strictEqual(compraEntreEnvios.motivo, "conversion_anterior");
-  assert.strictEqual(compraEntreEnvios.aplica, false);
+  assert.strictEqual(compraEntreEnvios.motivo, "oferta_vigente");
+  assert.strictEqual(compraEntreEnvios.aplica, true);
+  assert.strictEqual(compraEntreEnvios.envio.id, "nuevo");
+  assert.ok(compraEntreEnvios.instruccion.includes("70 Bs."));
   assert.ok(vigente.instruccion.includes("70 Bs."));
   assert.ok(vigente.instruccion.includes("siguen vigentes"));
 
@@ -317,8 +319,72 @@ async function testDecisiones() {
       },
     ]
   );
-  assert.strictEqual(anterior.aplica, false);
-  assert.strictEqual(anterior.motivo, "conversion_anterior");
+  assert.strictEqual(anterior.aplica, true);
+  assert.strictEqual(anterior.motivo, "oferta_vigente");
+  assert.ok(anterior.instruccion.includes("70 Bs."));
+
+  const igual = decidir(
+    [envio()],
+    [
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+        creado_en: ENVIADO_EN,
+      },
+    ]
+  );
+  assert.strictEqual(igual.aplica, false);
+  assert.strictEqual(igual.motivo, "conversion_posterior");
+
+  const mezcla = decidir(
+    [envio()],
+    [
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+        creado_en: "2026-11-20T12:00:00.000Z",
+      },
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+        creado_en: "2026-12-02T12:00:00.000Z",
+      },
+    ]
+  );
+  assert.strictEqual(mezcla.aplica, false);
+  assert.strictEqual(mezcla.motivo, "conversion_posterior");
+
+  const otroFlujo = decidir(
+    [envio()],
+    [
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+        flujo_id: "flujo-2",
+        creado_en: "2026-12-02T12:00:00.000Z",
+      },
+    ]
+  );
+  assert.strictEqual(otroFlujo.aplica, false);
+  assert.strictEqual(otroFlujo.motivo, "conversion_posterior");
+
+  const ilegible = decidir(
+    [envio()],
+    [
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+        creado_en: "fecha-ilegible",
+      },
+    ]
+  );
+  assert.strictEqual(ilegible.aplica, false);
+  assert.strictEqual(ilegible.motivo, "conversion_no_comparable");
 
   const otraConexion = decidir(
     [envio()],
@@ -484,10 +550,17 @@ async function testConsultasYRespuesta() {
     precio: "70 Bs.",
     ...ALCANCE,
   });
-  assert.strictEqual(ant.motivo, "conversion_anterior");
-  await responder(cfgAnt, historial);
-  assert.ok(!instruccionDe(lastMessages));
-  ok("12-13. Conversión posterior o anterior desactiva el precio promocional");
+  assert.strictEqual(ant.motivo, "oferta_vigente");
+  assert.strictEqual(ant.aplica, true);
+  assert.ok(ant.instruccion.includes("70 Bs."));
+  const respuestaAnt = await responder(cfgAnt, historial);
+  assert.ok(instruccionDe(lastMessages).content.includes("70 Bs."));
+  assert.ok(productoDe(lastMessages).content.includes("Precio: 100 Bs."));
+  assert.ok(!productoDe(lastMessages).content.includes("70 Bs."));
+  assert.strictEqual(respuestaAnt.promptIgual, true);
+  assert.strictEqual(respuestaAnt.historialIgual, true);
+  assert.strictEqual(cfgAnt.openaiPrompt, PROMPT);
+  ok("12-13. La conversión posterior desactiva el precio y la anterior lo mantiene");
 
   fallarLectura = true;
   gets = [];

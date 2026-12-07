@@ -86,7 +86,6 @@ function conversionQueCierraOferta(envio, conversiones, alcance) {
   const envioMs = fechaMs(envio?.enviado_en);
   if (envioMs == null) return { motivo: "envio_sin_fecha" };
 
-  let anterior = false;
   let posterior = false;
   let incomparable = false;
 
@@ -98,12 +97,10 @@ function conversionQueCierraOferta(envio, conversiones, alcance) {
       continue;
     }
     if (ms >= envioMs) posterior = true;
-    else anterior = true;
   }
 
   if (incomparable) return { motivo: "conversion_no_comparable" };
   if (posterior) return { motivo: "conversion_posterior" };
-  if (anterior) return { motivo: "conversion_anterior" };
   return null;
 }
 
@@ -134,8 +131,9 @@ function resultado(parcial) {
 
 /**
  * Decisión pura. No consulta Supabase.
- * El precio promocional solo aplica si hay un envío confirmado de este
- * flujo/cliente/conexión y ninguna conversión del mismo cliente y conexión.
+ * El precio promocional aplica si hay un envío confirmado de este
+ * flujo, cliente y conexión y ninguna conversión del mismo usuario,
+ * cliente y conexión con creado_en igual o posterior a enviado_en.
  */
 function decidirPrecioRemarketing({ precio, envios, conversiones, alcance }) {
   const precioNorm = normalizarPrecioRemarketing(precio);
