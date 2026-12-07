@@ -1507,6 +1507,7 @@ async function ejecutarFlujo(
             usuarioId,
             nodoId,
             ...mediaOptsAgent,
+            flujoId,
             paisFlujo: copiarPaisDelFlujo(flujoData),
           }
         );

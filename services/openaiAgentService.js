@@ -36,6 +36,10 @@ const {
   debeLoggearMediaLibraryRuntime,
   logMediaLibraryRuntimeDiagnostico,
 } = require("./openaiMediaLibrary");
+const {
+  normalizarPrecioRemarketing,
+  resolverCondicionPrecioRemarketing,
+} = require("./openaiPrecioRemarketing");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
@@ -195,6 +199,7 @@ function crearConfigOpenAIPorDefecto() {
     temperature: 0.7,
     model: "gpt-4o-mini",
     openaiPrompt: "",
+    precioRemarketing: "",
     mediaLibrary: crearMediaLibraryPorDefecto(),
     caminos: [],
     routes: [],
@@ -280,6 +285,7 @@ function normalizarConfigOpenAI(cfg) {
     temperature: Number.isFinite(temp) ? Math.min(1, Math.max(0, temp)) : 0.7,
     model: model || "gpt-4o-mini",
     openaiPrompt,
+    precioRemarketing: normalizarPrecioRemarketing(base.precioRemarketing),
     productData: normalizarProductData(base.productData),
     mediaLibrary: normalizarMediaLibrary(base.mediaLibrary),
     caminos: router.caminos,
@@ -1023,6 +1029,11 @@ function construirMensajesOpenAI(
     });
   }
 
+  const precioResuelto = config?._precioRemarketingResuelto;
+  if (precioResuelto?.aplica && precioResuelto.instruccion) {
+    messages.push({ role: "system", content: precioResuelto.instruccion });
+  }
+
   const hist = historialParaOpenAI(chatHistory);
   const ultimo = hist[hist.length - 1];
   const texto = String(mensajeLead || "").trim();
@@ -1232,6 +1243,7 @@ async function generarReply(
   let promptFinal = "";
 
   try {
+    await asegurarPrecioRemarketingEnConfig(config, chatScope);
     const messages = construirMensajesOpenAI(
       config,
       mensajeLead,
@@ -1834,7 +1846,12 @@ async function ejecutarNodoOpenAIAgent(nodo, contexto, opts = {}) {
       });
     }
 
-    const chatScope = { usuarioId, conexionWhatsappId, numero };
+    const chatScope = {
+      usuarioId,
+      conexionWhatsappId,
+      numero,
+      flujoId: opts?.flujoId || null,
+    };
     const imagenPaymentReader = esImagenPaymentReaderEntrante(config, opts);
 
     if (
@@ -2130,11 +2147,52 @@ async function ejecutarNodoOpenAIAgent(nodo, contexto, opts = {}) {
   }
 }
 
+async function asegurarPrecioRemarketingEnConfig(config, chatScope) {
+  if (!config || typeof config !== "object") return null;
+  if (config._precioRemarketingResuelto) return config._precioRemarketingResuelto;
+
+  const precio = normalizarPrecioRemarketing(config.precioRemarketing);
+  if (!precio) {
+    config._precioRemarketingResuelto = {
+      aplica: false,
+      motivo: "sin_precio",
+      consultado: false,
+      instruccion: "",
+    };
+    return config._precioRemarketingResuelto;
+  }
+
+  try {
+    config._precioRemarketingResuelto = await resolverCondicionPrecioRemarketing({
+      precio,
+      usuarioId: chatScope?.usuarioId,
+      numero: chatScope?.numero,
+      conexionWhatsappId: chatScope?.conexionWhatsappId,
+      flujoId: chatScope?.flujoId,
+    });
+  } catch (error) {
+    console.warn(
+      "[PRECIO_REMARKETING] consulta fallida, se usa el precio del prompt",
+      error?.message || error
+    );
+    config._precioRemarketingResuelto = {
+      aplica: false,
+      motivo: "error_consulta",
+      consultado: true,
+      instruccion: "",
+    };
+  }
+
+  return config._precioRemarketingResuelto;
+}
+
 module.exports = {
   crearConfigOpenAIPorDefecto,
   normalizarConfigOpenAI,
   parseOpenAIAgentFromNodo,
   inspeccionarPromptOpenAI,
+  construirMensajesOpenAI,
+  generarReply,
   ejecutarNodoOpenAIAgent,
   trimChatHistory,
   appendChatHistory,

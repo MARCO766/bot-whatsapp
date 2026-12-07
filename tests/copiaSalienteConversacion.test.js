@@ -273,13 +273,17 @@ async function testSeguimientoV2() {
     contenidoInbox: "Oferta",
   });
   const copia = assertCopia("images", "jpg");
+  assert.ok(copia.includes("/conversations-media/"));
   assert.ok(!copia.includes("/segv2/"));
+  assert.strictEqual(ctx.storage.length, 1);
   assert.ok(ctx.storage.every((item) => !item.url.includes("/archivos/") && !item.url.includes("segv2")));
   assert.strictEqual(ctx.mensajes[ctx.mensajes.length - 1].contenido, "Oferta");
+  assert.strictEqual(ctx.meta[ctx.meta.length - 1].image.caption, "pie");
   const sender = leer("services/seguimientoV2/seguimientoV2Sender.js");
-  assert.ok(!sender.includes("asegurarCopiaConversacionSeguimientoV2"));
-  assert.ok(!sender.includes("/segv2/"));
-  ok("6. Seguimiento V2 crea una sola copia en conversations-media y no abre segv2");
+  assert.ok(sender.includes("asegurarCopiaConversacionSeguimientoV2"));
+  assert.ok(sender.includes("/segv2/"));
+  assert.ok(sender.includes("enviarMediaWhatsApp"));
+  ok("6. Seguimiento V2 conserva su copia segv2 y la central; el transporte no duplica");
 }
 
 async function testRemarketing() {

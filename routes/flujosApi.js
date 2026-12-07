@@ -116,6 +116,32 @@ async function validarConexionUsuario(usuarioId, conexionId) {
   return Boolean(res.data?.[0]);
 }
 
+/**
+ * conexion_whatsapp_id es opcional.
+ * Ausente o vacío conserva el comportamiento anterior (null).
+ * Si viene informado, tiene que ser una conexión del usuario autenticado.
+ * No se reemplaza por otra línea.
+ */
+async function resolverConexionConversionEntrante(usuarioId, body = {}) {
+  const datos = body && typeof body === "object" ? body : {};
+  const raw = datos.conexion_whatsapp_id ?? datos.conexionWhatsappId ?? null;
+  if (raw == null || String(raw).trim() === "") {
+    return { ok: true, conexionWhatsappId: null };
+  }
+
+  const id = String(raw).trim();
+  const propia = await validarConexionUsuario(usuarioId, id);
+  if (!propia) {
+    return {
+      ok: false,
+      status: 403,
+      error: "La conexión de WhatsApp no pertenece a este usuario",
+    };
+  }
+
+  return { ok: true, conexionWhatsappId: id };
+}
+
 function etiquetaConexion(c) {
   const nombre = String(c?.nombre ?? "").trim();
   if (nombre) return nombre;
@@ -1089,6 +1115,14 @@ router.post("/api/flujos/conversiones", protegerApi, async (req, res) => {
       return res.status(400).json({ ok: false, error: "cliente_numero requerido" });
     }
 
+    const conexionEntrante = await resolverConexionConversionEntrante(usuarioId, body);
+    if (!conexionEntrante.ok) {
+      return res.status(conexionEntrante.status).json({
+        ok: false,
+        error: conexionEntrante.error,
+      });
+    }
+
     let flujoId = body.flujo_id || body.flujoId || null;
     if (flujoId) {
       const owned = await axios.get(
@@ -1103,6 +1137,7 @@ router.post("/api/flujos/conversiones", protegerApi, async (req, res) => {
       flujoId,
       nodoId: body.nodo_id || body.nodoId || null,
       clienteNumero,
+      conexionWhatsappId: conexionEntrante.conexionWhatsappId,
       valor: body.valor,
       moneda: body.moneda,
       origen: body.origen || "manual",

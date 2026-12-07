@@ -1,0 +1,789 @@
+/**
+ * Precio Remarketing opcional del nodo OpenAI.
+ * No abre red ni escribe en Supabase.
+ * Ejecutar: node tests/precioRemarketingOpenAI.test.js
+ */
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+process.env.SUPABASE_URL = "http://127.0.0.1:54321";
+process.env.SUPABASE_SECRET_KEY = "test-key";
+process.env.OPENAI_API_KEY = "sk-test-precio-remarketing";
+
+const axios = require("axios");
+const openaiPath = require.resolve("openai");
+
+let createCalls = 0;
+let lastMessages = null;
+
+class FakeOpenAI {
+  constructor() {
+    this.chat = {
+      completions: {
+        create: async (body) => {
+          createCalls += 1;
+          lastMessages = body.messages;
+          return { choices: [{ message: { content: "Te cuento la oferta." } }] };
+        },
+      },
+    };
+  }
+}
+
+require.cache[openaiPath] = {
+  id: openaiPath,
+  filename: openaiPath,
+  loaded: true,
+  exports: FakeOpenAI,
+};
+
+const axiosGet = axios.get;
+const axiosPost = axios.post;
+const axiosPatch = axios.patch;
+
+const {
+  decidirPrecioRemarketing,
+  resolverCondicionPrecioRemarketing,
+  cancelarRemarketingPendientePorConversion,
+} = require("../services/openaiPrecioRemarketing");
+const { registrarConversion } = require("../services/conversionService");
+const {
+  parseOpenAIAgentFromNodo,
+  construirMensajesOpenAI,
+  generarReply,
+} = require("../services/openaiAgentService");
+
+const RAIZ = path.join(__dirname, "..");
+const ALCANCE = {
+  usuarioId: "user-1",
+  numero: "59170000000",
+  conexionWhatsappId: "conn-1",
+  flujoId: "flujo-1",
+};
+const PROMPT = "Eres un vendedor amable.\nPrecio: 100 Bs.\nIncluye acceso de por vida.";
+const ENVIADO_EN = "2026-12-01T12:00:00.000Z";
+
+let passed = 0;
+let gets = [];
+let patches = [];
+let seguimientos = [];
+let conversiones = [];
+let fallarLectura = false;
+
+function ok(nombre) {
+  passed += 1;
+  console.log("ok", nombre);
+}
+
+function leer(rel) {
+  return fs.readFileSync(path.join(RAIZ, rel), "utf8");
+}
+
+function q(url, key) {
+  const match = String(url).match(new RegExp(key + "=eq\\.([^&]+)"));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function envio(extra) {
+  return {
+    id: "env-1",
+    usuario_id: ALCANCE.usuarioId,
+    cliente_numero: ALCANCE.numero,
+    conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+    flujo_id: ALCANCE.flujoId,
+    familia: "remarketing",
+    estado: "enviado",
+    enviado_en: ENVIADO_EN,
+    ...extra,
+  };
+}
+
+function decidir(envios, conversionesFilas) {
+  return decidirPrecioRemarketing({
+    precio: "70 Bs.",
+    envios,
+    conversiones: conversionesFilas,
+    alcance: ALCANCE,
+  });
+}
+
+function nodoOpenAI(cfg) {
+  const json = JSON.stringify(cfg);
+  return {
+    id: "nodo_openai",
+    html:
+      '<textarea class="openai-agent-data" style="display:none;">' +
+      json +
+      "</textarea>",
+  };
+}
+
+function productoDe(messages) {
+  return (messages || []).find(
+    (m) =>
+      m.role === "user" &&
+      String(m.content || "").startsWith("Instrucciones y datos del producto:\n")
+  );
+}
+
+function instruccionDe(messages) {
+  return (messages || []).find((m) =>
+    String(m.content || "").includes("Instrucción temporal de Precio Remarketing")
+  );
+}
+
+function instalarMock() {
+  gets = [];
+  patches = [];
+  seguimientos = [];
+  conversiones = [];
+  fallarLectura = false;
+  createCalls = 0;
+  lastMessages = null;
+
+  axios.get = async (url) => {
+    gets.push(url);
+    if (fallarLectura && (url.includes("/seguimientos_v2") || url.includes("/crm_conversiones"))) {
+      throw new Error("supabase_no_disponible");
+    }
+    if (url.includes("/seguimientos_v2")) {
+      return {
+        data: seguimientos.filter(
+          (row) =>
+            q(url, "usuario_id") === String(row.usuario_id) &&
+            q(url, "cliente_numero") === String(row.cliente_numero) &&
+            q(url, "conexion_whatsapp_id") === String(row.conexion_whatsapp_id) &&
+            q(url, "flujo_id") === String(row.flujo_id) &&
+            q(url, "familia") === String(row.familia) &&
+            q(url, "estado") === String(row.estado)
+        ),
+      };
+    }
+    if (url.includes("/crm_conversiones")) {
+      return {
+        data: conversiones.filter(
+          (row) =>
+            q(url, "usuario_id") === String(row.usuario_id) &&
+            q(url, "cliente_numero") === String(row.cliente_numero) &&
+            q(url, "conexion_whatsapp_id") === String(row.conexion_whatsapp_id)
+        ),
+      };
+    }
+    return { data: [] };
+  };
+
+  axios.post = async (url, body) => {
+    if (url.includes("/crm_conversiones")) {
+      const row = {
+        id: "conv-" + (conversiones.length + 1),
+        creado_en: "2026-12-06T15:00:00.000Z",
+        ...body,
+      };
+      conversiones.push(row);
+      return { data: [row] };
+    }
+    return { data: [] };
+  };
+
+  axios.patch = async (url, body) => {
+    patches.push({ url, body });
+    if (!url.includes("/seguimientos_v2")) return { data: [] };
+    const estados = decodeURIComponent(url.split("estado=in.(")[1].split(")")[0]).split(",");
+    const flujo = q(url, "flujo_id");
+    const tocadas = seguimientos.filter(
+      (row) =>
+        q(url, "usuario_id") === String(row.usuario_id) &&
+        q(url, "cliente_numero") === String(row.cliente_numero) &&
+        q(url, "conexion_whatsapp_id") === String(row.conexion_whatsapp_id) &&
+        q(url, "familia") === String(row.familia) &&
+        estados.includes(String(row.estado)) &&
+        (!flujo || String(row.flujo_id) === flujo)
+    );
+    tocadas.forEach((row) => Object.assign(row, body));
+    return { data: tocadas.map((row) => ({ ...row })) };
+  };
+}
+
+function restaurarAxios() {
+  axios.get = axiosGet;
+  axios.post = axiosPost;
+  axios.patch = axiosPatch;
+}
+
+function consultasSeguimiento() {
+  return gets.filter((url) => url.includes("/seguimientos_v2"));
+}
+
+function consultasConversion() {
+  return gets.filter((url) => url.includes("/crm_conversiones"));
+}
+
+async function responder(config, historial) {
+  const antesPrompt = config.openaiPrompt;
+  const copia = JSON.stringify(historial);
+  const antesCreates = createCalls;
+  const antesGets = gets.length;
+  const respuesta = await generarReply(
+    config,
+    "¿cuánto cuesta?",
+    historial,
+    [],
+    null,
+    ALCANCE
+  );
+  return {
+    respuesta,
+    promptIgual: config.openaiPrompt === antesPrompt,
+    historialIgual: JSON.stringify(historial) === copia,
+    creates: createCalls - antesCreates,
+    gets: gets.length - antesGets,
+    seguimiento: consultasSeguimiento().length,
+    conversionesLeidas: consultasConversion().length,
+  };
+}
+
+async function testDecisiones() {
+  assert.strictEqual(decidir([]).aplica, false);
+  assert.strictEqual(decidir([envio({ estado: "pendiente" })]).motivo, "envio_no_confirmado");
+  assert.strictEqual(decidir([envio({ estado: "procesando" })]).aplica, false);
+  assert.strictEqual(decidir([envio({ estado: "fallido" })]).aplica, false);
+  assert.strictEqual(decidir([envio({ estado: "cancelado" })]).aplica, false);
+  assert.strictEqual(
+    decidir([envio({ cliente_numero: "59179999999" })]).aplica,
+    false
+  );
+  assert.strictEqual(
+    decidir([envio({ conexion_whatsapp_id: "conn-2" })]).aplica,
+    false
+  );
+  assert.strictEqual(decidir([envio({ flujo_id: "flujo-2" })]).aplica, false);
+  assert.strictEqual(
+    decidir([envio({ familia: "seguimiento_crm_v2" })]).aplica,
+    false
+  );
+
+  const vigente = decidir([
+    envio({ id: "viejo", enviado_en: "2026-11-01T00:00:00.000Z" }),
+    envio({ id: "nuevo", enviado_en: ENVIADO_EN }),
+  ]);
+  assert.strictEqual(vigente.aplica, true);
+  assert.strictEqual(vigente.envio.id, "nuevo");
+  const compraEntreEnvios = decidir(
+    [
+      envio({ id: "viejo", enviado_en: "2026-11-01T00:00:00.000Z" }),
+      envio({ id: "nuevo", enviado_en: ENVIADO_EN }),
+    ],
+    [
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+        creado_en: "2026-11-15T00:00:00.000Z",
+      },
+    ]
+  );
+  assert.strictEqual(compraEntreEnvios.motivo, "conversion_anterior");
+  assert.strictEqual(compraEntreEnvios.aplica, false);
+  assert.ok(vigente.instruccion.includes("70 Bs."));
+  assert.ok(vigente.instruccion.includes("siguen vigentes"));
+
+  const otraVez = decidir([envio()]);
+  assert.strictEqual(otraVez.aplica, true);
+
+  const posterior = decidir(
+    [envio()],
+    [
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+        creado_en: "2026-12-02T12:00:00.000Z",
+      },
+    ]
+  );
+  assert.strictEqual(posterior.aplica, false);
+  assert.strictEqual(posterior.motivo, "conversion_posterior");
+
+  const anterior = decidir(
+    [envio()],
+    [
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+        creado_en: "2026-11-20T12:00:00.000Z",
+      },
+    ]
+  );
+  assert.strictEqual(anterior.aplica, false);
+  assert.strictEqual(anterior.motivo, "conversion_anterior");
+
+  const otraConexion = decidir(
+    [envio()],
+    [
+      {
+        usuario_id: ALCANCE.usuarioId,
+        cliente_numero: ALCANCE.numero,
+        conexion_whatsapp_id: "conn-2",
+        creado_en: "2026-12-02T12:00:00.000Z",
+      },
+    ]
+  );
+  assert.strictEqual(otraConexion.aplica, true);
+
+  const sinFecha = decidirPrecioRemarketing({
+    precio: "",
+    envios: [envio()],
+    conversiones: [],
+    alcance: ALCANCE,
+  });
+  assert.strictEqual(sinFecha.consultado, false);
+  assert.strictEqual(sinFecha.aplica, false);
+
+  ok("1-13. La decisión usa solo el envío confirmado del mismo alcance y se cierra con la conversión");
+}
+
+async function testConsultasYRespuesta() {
+  instalarMock();
+  const nodoViejo = nodoOpenAI({ version: 1, openaiPrompt: PROMPT });
+  const htmlViejo = nodoViejo.html;
+  const configVieja = parseOpenAIAgentFromNodo(nodoViejo);
+  assert.strictEqual(configVieja.precioRemarketing, "");
+  assert.strictEqual(configVieja.openaiPrompt, PROMPT);
+  assert.strictEqual(nodoViejo.html, htmlViejo);
+
+  const historial = [
+    { role: "user", text: "hola" },
+    { role: "assistant", text: "El precio normal es 100 Bs." },
+  ];
+  const viejo = await responder(configVieja, historial);
+  assert.strictEqual(viejo.gets, 0);
+  assert.strictEqual(viejo.creates, 1);
+  assert.strictEqual(viejo.promptIgual, true);
+  assert.strictEqual(viejo.historialIgual, true);
+  assert.ok(!instruccionDe(lastMessages));
+  assert.ok(productoDe(lastMessages).content.includes("Precio: 100 Bs."));
+  ok("1-2. Nodo antiguo y campo vacío no consultan ni cambian el prompt ni el historial");
+
+  const vacio = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: "   " })
+  );
+  gets = [];
+  const vacioRes = await responder(vacio, historial);
+  assert.strictEqual(vacioRes.gets, 0);
+  assert.strictEqual(vacioRes.creates, 1);
+  assert.ok(!instruccionDe(lastMessages));
+  ok("2. Campo vacío: cero consultas adicionales y una llamada");
+
+  seguimientos = [envio()];
+  gets = [];
+  createCalls = 0;
+  const configOferta = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: "70 Bs." })
+  );
+  const primera = await responder(configOferta, historial);
+  assert.strictEqual(consultasSeguimiento().length, 1);
+  assert.strictEqual(consultasConversion().length, 1);
+  assert.strictEqual(primera.creates, 1);
+  assert.strictEqual(primera.promptIgual, true);
+  assert.strictEqual(primera.historialIgual, true);
+  assert.strictEqual(configOferta.openaiPrompt, PROMPT);
+  assert.ok(productoDe(lastMessages).content.includes("Precio: 100 Bs."));
+  assert.ok(!productoDe(lastMessages).content.includes("70 Bs."));
+  assert.ok(instruccionDe(lastMessages).content.includes("70 Bs."));
+  const urlEnvio = consultasSeguimiento()[0];
+  assert.ok(urlEnvio.includes("familia=eq.remarketing"));
+  assert.ok(urlEnvio.includes("estado=eq.enviado"));
+  assert.ok(urlEnvio.includes("usuario_id=eq.user-1"));
+  assert.ok(urlEnvio.includes("cliente_numero=eq.59170000000"));
+  assert.ok(urlEnvio.includes("conexion_whatsapp_id=eq.conn-1"));
+  assert.ok(urlEnvio.includes("flujo_id=eq.flujo-1"));
+  assert.ok(urlEnvio.includes("order=enviado_en.desc"));
+  ok("3. Envío confirmado aplica 70 Bs. sin reescribir el prompt ni el historial");
+
+  gets = [];
+  const segundaConfig = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: "70 Bs." })
+  );
+  const segunda = await responder(segundaConfig, [
+    { role: "user", text: "¿sigue en oferta?" },
+    { role: "assistant", text: "Sigue en 70 Bs." },
+  ]);
+  assert.strictEqual(segunda.creates, 1);
+  assert.strictEqual(consultasSeguimiento().length, 1);
+  assert.strictEqual(consultasConversion().length, 1);
+  assert.ok(instruccionDe(lastMessages));
+  ok("11 y 17. Otra respuesta mantiene la oferta con una sola llamada y una sola lectura");
+
+  for (const estado of ["pendiente", "procesando", "fallido", "cancelado"]) {
+    seguimientos = [envio({ estado })];
+    gets = [];
+    const cfg = parseOpenAIAgentFromNodo(
+      nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: "70 Bs." })
+    );
+    const res = await responder(cfg, historial);
+    assert.strictEqual(res.creates, 1, estado);
+    assert.strictEqual(consultasConversion().length, 0, estado);
+    assert.ok(!instruccionDe(lastMessages), estado);
+  }
+  ok("4-6. Pendiente, procesando, fallido y cancelado no aplican el precio");
+
+  const ajenos = [
+    envio({ cliente_numero: "59171111111" }),
+    envio({ conexion_whatsapp_id: "conn-9" }),
+    envio({ flujo_id: "flujo-9" }),
+    envio({ familia: "seguimiento_crm_v2" }),
+  ];
+  for (const fila of ajenos) {
+    seguimientos = [fila];
+    gets = [];
+    const cfg = parseOpenAIAgentFromNodo(
+      nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: "70 Bs." })
+    );
+    const res = await responder(cfg, historial);
+    assert.strictEqual(consultasSeguimiento().length, 1);
+    assert.ok(!instruccionDe(lastMessages));
+    assert.strictEqual(res.promptIgual, true);
+  }
+  ok("7-10. Otro cliente, otra conexión, otro flujo y Seguimiento V2 no activan el precio");
+
+  seguimientos = [envio()];
+  conversiones = [
+    {
+      id: "c-post",
+      usuario_id: ALCANCE.usuarioId,
+      cliente_numero: ALCANCE.numero,
+      conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+      creado_en: "2026-12-03T12:00:00.000Z",
+    },
+  ];
+  gets = [];
+  const cfgPost = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: "70 Bs." })
+  );
+  await responder(cfgPost, historial);
+  assert.ok(!instruccionDe(lastMessages));
+  assert.strictEqual(cfgPost.openaiPrompt, PROMPT);
+
+  conversiones = [
+    {
+      id: "c-ant",
+      usuario_id: ALCANCE.usuarioId,
+      cliente_numero: ALCANCE.numero,
+      conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+      creado_en: "2026-11-01T12:00:00.000Z",
+    },
+  ];
+  gets = [];
+  const cfgAnt = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: "70 Bs." })
+  );
+  const ant = await resolverCondicionPrecioRemarketing({
+    precio: "70 Bs.",
+    ...ALCANCE,
+  });
+  assert.strictEqual(ant.motivo, "conversion_anterior");
+  await responder(cfgAnt, historial);
+  assert.ok(!instruccionDe(lastMessages));
+  ok("12-13. Conversión posterior o anterior desactiva el precio promocional");
+
+  fallarLectura = true;
+  gets = [];
+  createCalls = 0;
+  const cfgError = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: "70 Bs." })
+  );
+  const errorRes = await responder(cfgError, historial);
+  assert.strictEqual(errorRes.creates, 1);
+  assert.strictEqual(errorRes.promptIgual, true);
+  assert.strictEqual(errorRes.historialIgual, true);
+  assert.ok(!instruccionDe(lastMessages));
+  assert.ok(productoDe(lastMessages).content.includes("Precio: 100 Bs."));
+  ok("15. Si Supabase falla se mantiene el precio del prompt y una sola llamada");
+}
+
+async function testCancelacionPorCompra() {
+  instalarMock();
+  seguimientos = [
+    envio({ id: "pend", estado: "pendiente", enviado_en: null }),
+    envio({ id: "proc", estado: "procesando", enviado_en: null }),
+    envio({ id: "ya", estado: "enviado" }),
+    envio({
+      id: "otro-flujo",
+      estado: "pendiente",
+      flujo_id: "flujo-2",
+      enviado_en: null,
+    }),
+    envio({
+      id: "seguimiento",
+      estado: "pendiente",
+      familia: "seguimiento_crm_v2",
+      enviado_en: null,
+    }),
+    envio({
+      id: "otro-cliente",
+      estado: "pendiente",
+      cliente_numero: "59172222222",
+      enviado_en: null,
+    }),
+  ];
+
+  const row = await registrarConversion({
+    usuarioId: ALCANCE.usuarioId,
+    flujoId: ALCANCE.flujoId,
+    nodoId: "nodo_conversion",
+    clienteNumero: ALCANCE.numero,
+    conexionWhatsappId: ALCANCE.conexionWhatsappId,
+    valor: 100,
+    moneda: "BOB",
+    origen: "flujo",
+  });
+
+  assert.ok(row && row.id);
+  assert.strictEqual(seguimientos.find((f) => f.id === "pend").estado, "cancelado");
+  assert.strictEqual(seguimientos.find((f) => f.id === "proc").estado, "cancelado");
+  assert.strictEqual(seguimientos.find((f) => f.id === "ya").estado, "enviado");
+  assert.strictEqual(seguimientos.find((f) => f.id === "otro-flujo").estado, "pendiente");
+  assert.strictEqual(seguimientos.find((f) => f.id === "seguimiento").estado, "pendiente");
+  assert.strictEqual(seguimientos.find((f) => f.id === "otro-cliente").estado, "pendiente");
+  assert.ok(patches[0].url.includes("familia=eq.remarketing"));
+  assert.ok(patches[0].url.includes("estado=in.(pendiente,procesando)"));
+  assert.ok(patches[0].url.includes("flujo_id=eq.flujo-1"));
+  assert.strictEqual(patches[0].body.estado, "cancelado");
+
+  const antes = patches.length;
+  await cancelarRemarketingPendientePorConversion({
+    usuarioId: ALCANCE.usuarioId,
+    clienteNumero: ALCANCE.numero,
+    flujoId: ALCANCE.flujoId,
+  });
+  assert.strictEqual(patches.length, antes);
+  ok("14. La compra cancela el remarketing pendiente del mismo alcance y no el resto");
+}
+
+function testAislamiento() {
+  const ia = leer("services/aiService.js");
+  const flow = leer("services/flowService.js");
+  const worker = leer("services/seguimientoV2/seguimientoV2Worker.js");
+  const repo = leer("services/seguimientoV2/seguimientoV2Repository.js");
+  const rm = leer("services/remarketingCrm/remarketingCrmService.js");
+  const lector = leer("services/openaiPaymentReaderService.js");
+  const ui = leer("public/js/builder/openai-agent.js");
+  const limite = leer("services/openaiPromptLimit.js");
+
+  assert.ok(!ia.includes("precioRemarketing"));
+  assert.ok(!ia.includes("openaiPrecioRemarketing"));
+  assert.ok(ia.includes("async function ejecutarNodoIA"));
+  assert.ok(flow.includes("⚡ AGENTE RAPIDO intacto"));
+  assert.ok(flow.includes("ejecutarNodoIA("));
+  assert.ok(!flow.includes("precioRemarketing"));
+  assert.ok(!worker.includes("openaiPrecioRemarketing"));
+  assert.ok(!repo.includes("openaiPrecioRemarketing"));
+  assert.ok(!rm.includes("precioRemarketing"));
+  assert.ok(!lector.includes("precioRemarketing"));
+  assert.ok(!limite.includes("precioRemarketing"));
+  assert.ok(ui.includes('id="openaiAgentPrecioRemarketing"'));
+  assert.ok(ui.includes("precioRemarketing: normalizarPrecioRemarketingUi"));
+  assert.strictEqual(ui.includes("openaiAgentPrecioRemarketing"), true);
+  const contador = ui.slice(
+    ui.indexOf("function actualizarContadorPrompt"),
+    ui.indexOf("function mostrarAvisoPrompt")
+  );
+  assert.ok(!contador.includes("PrecioRemarketing"));
+  assert.ok(contador.includes("openaiAgentPrompt"));
+  ok("16. Agent Rápido, el worker, el lector de pagos y el límite del prompt quedan intactos");
+}
+
+function elemento(tag) {
+  const el = {
+    tagName: String(tag || "div").toUpperCase(),
+    children: [],
+    parent: null,
+    attrs: {},
+    id: "",
+    _class: "",
+    value: "",
+    textContent: "",
+    style: {},
+    dataset: {},
+    innerHTML: "",
+  };
+  Object.defineProperty(el, "className", {
+    get() {
+      return el._class;
+    },
+    set(v) {
+      el._class = String(v || "");
+    },
+  });
+  el.classList = {
+    contains(c) {
+      return el._class.split(/\s+/).includes(c);
+    },
+    add(c) {
+      if (!el.classList.contains(c)) el._class = (el._class + " " + c).trim();
+    },
+    remove(c) {
+      el._class = el._class
+        .split(/\s+/)
+        .filter((x) => x && x !== c)
+        .join(" ");
+    },
+    toggle(c, on) {
+      if (on) el.classList.add(c);
+      else el.classList.remove(c);
+    },
+  };
+  el.setAttribute = (k, v) => {
+    el.attrs[k] = String(v);
+  };
+  el.appendChild = (child) => {
+    child.parent = el;
+    el.children.push(child);
+    return child;
+  };
+  el.insertBefore = (child) => el.appendChild(child);
+  el.remove = () => {};
+  el.addEventListener = () => {};
+  el.querySelector = (sel) => el.querySelectorAll(sel)[0] || null;
+  el.querySelectorAll = (sel) => {
+    const all = [];
+    (function walk(n) {
+      n.children.forEach((c) => {
+        all.push(c);
+        walk(c);
+      });
+    })(el);
+    return all.filter((n) => {
+      if (sel.startsWith(".")) return n.classList.contains(sel.slice(1).split(":")[0]);
+      return n.tagName.toLowerCase() === String(sel).toLowerCase();
+    });
+  };
+  return el;
+}
+
+function testPanel() {
+  const window = { location: { search: "" } };
+  const document = {
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => elemento(tag),
+    getElementById: () => null,
+  };
+  window.document = document;
+  window.fetch = async () => ({ ok: false });
+  vm.runInNewContext(
+    leer("public/js/builder/openai-agent.js"),
+    {
+      window,
+      document,
+      fetch: window.fetch,
+      console,
+      setTimeout,
+      clearTimeout,
+      URLSearchParams,
+    },
+    { filename: "openai-agent.js" }
+  );
+  const api = window.MacBotOpenAIAgent;
+  const prompt = "Precio: 100 Bs.\nTono cercano.";
+  const nodo = elemento("div");
+  nodo.id = "nodo_precio";
+  nodo.className = "node openai-agent-node";
+  const ta = elemento("textarea");
+  ta.className = "openai-agent-data";
+  const original = {
+    version: 1,
+    openaiPrompt: prompt,
+    notaLegacy: "conservar",
+  };
+  const json = JSON.stringify(original);
+  ta.value = json;
+  ta.textContent = json;
+  nodo.appendChild(ta);
+
+  const leido = api.leerConfigDeNodo(nodo);
+  assert.strictEqual(leido.precioRemarketing, "");
+  assert.strictEqual(leido.openaiPrompt, prompt);
+  assert.strictEqual(ta.value, json);
+
+  const cargado = {
+    version: 1,
+    nombreNodo: "Agente OpenAI",
+    scoreMinimo: 40,
+    temperature: 0.7,
+    model: "gpt-4o-mini",
+    openaiPrompt: prompt,
+    precioRemarketing: "70 Bs.",
+    mediaLibrary: leido.mediaLibrary,
+    caminos: [],
+    routes: [],
+  };
+  ta.value = JSON.stringify(cargado);
+  ta.textContent = ta.value;
+  const conPrecio = api.leerConfigDeNodo(nodo);
+  assert.strictEqual(conPrecio.precioRemarketing, "70 Bs.");
+  assert.strictEqual(conPrecio.openaiPrompt, prompt);
+
+  const contenido = elemento("div");
+  const panel = elemento("div");
+  const promptInput = elemento("textarea");
+  promptInput.value = prompt;
+  const precioInput = elemento("input");
+  precioInput.value = "70 Bs.";
+  const campo = (valor) => {
+    const el = elemento("input");
+    el.value = valor;
+    return el;
+  };
+  document.getElementById = (id) => {
+    const mapa = {
+      panelNodoContenido: contenido,
+      panelNodo: panel,
+      openaiAgentNombreNodo: campo("Agente OpenAI"),
+      openaiAgentScoreMinimo: campo("40"),
+      openaiAgentTemperature: campo("0.7"),
+      openaiAgentModel: campo("gpt-4o-mini"),
+      openaiAgentPrompt: promptInput,
+      openaiAgentPrecioRemarketing: precioInput,
+    };
+    return mapa[id] || null;
+  };
+
+  api.renderPanel(nodo);
+  assert.ok(contenido.innerHTML.includes('id="openaiAgentPrecioRemarketing"'));
+  assert.ok(contenido.innerHTML.includes('value="70 Bs."'));
+  assert.ok(contenido.innerHTML.includes("Precio: 100 Bs."));
+  assert.ok(!contenido.innerHTML.includes("maxlength=\"5000\""));
+
+  precioInput.value = "80 Bs.";
+  api.flushPanelToNode({ mode: "persist" });
+  const guardado = JSON.parse(ta.value);
+  assert.strictEqual(guardado.precioRemarketing, "80 Bs.");
+  assert.strictEqual(guardado.openaiPrompt, prompt);
+  assert.ok(!guardado.openaiPrompt.includes("80 Bs."));
+  ok("panel. El campo se carga, se guarda y no altera el prompt");
+}
+
+async function main() {
+  try {
+    await testDecisiones();
+    await testConsultasYRespuesta();
+    await testCancelacionPorCompra();
+    testAislamiento();
+    testPanel();
+    console.log("\n" + passed + " grupos OK");
+  } finally {
+    restaurarAxios();
+  }
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    restaurarAxios();
+    console.error(err);
+    process.exit(1);
+  });

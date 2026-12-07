@@ -41,8 +41,9 @@ function handleError(res, error, label) {
     ok: false,
     error: error.message || "Error del servidor",
   };
+  if (error.code) body.code = error.code;
+  if (Array.isArray(error.conexiones)) body.conexiones = error.conexiones;
   if (error.code === "PLAN_LIMIT_CONTACTOS" || error.code === "PLAN_INACTIVE") {
-    body.code = error.code;
     if (error.limite !== undefined) body.limite = error.limite;
     if (error.usados !== undefined) body.usados = error.usados;
   }

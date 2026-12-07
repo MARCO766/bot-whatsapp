@@ -640,9 +640,26 @@ async function getCliente(usuarioId, numero) {
 
   const pendientesSeg = seguimientos.filter((s) => s.estado === "pendiente");
 
+  let conexionesCompra = conCatalogo([], false);
+  try {
+    conexionesCompra = await listarConexionesValidasDeCliente(usuarioId, n);
+  } catch (err) {
+    log(
+      "conexiones de compra no disponibles:",
+      err.response?.data || err.message
+    );
+    conexionesCompra = conCatalogo([], false);
+  }
+  const conexionCompraCompleta = conexionesCompra.catalogoCompleto !== false;
+
   return {
     ok: true,
     cliente: lead,
+    conexionesCompra,
+    conexionCompraCompleta,
+    conexionCompraModo: conexionCompraCompleta
+      ? modoConexionCompra(conexionesCompra)
+      : "varias",
     metricas: {
       totalCompras: convData.count,
       ingresos: lead.totalGastado,
@@ -905,29 +922,334 @@ async function removeEtiqueta(usuarioId, numero) {
   return getCliente(usuarioId, numero);
 }
 
-async function registrarCompraManual(usuarioId, numero, { valor, moneda }) {
-  await registrarConversion({
-    usuarioId,
-    clienteNumero: numero,
-    valor: valor || 0,
-    moneda: moneda || "USD",
-    origen: "manual",
+function textoConexion(valor) {
+  if (valor == null) return "";
+  return String(valor).trim();
+}
+
+function claveConexion(valor) {
+  return textoConexion(valor).toLowerCase();
+}
+
+function etiquetaConexionCompra(conexion) {
+  const nombre = textoConexion(conexion?.nombre);
+  if (nombre) return nombre;
+  const numero = textoConexion(conexion?.numero);
+  if (numero) return numero;
+  return "Línea";
+}
+
+function modoConexionCompra(conexiones) {
+  const n = Array.isArray(conexiones) ? conexiones.length : 0;
+  if (n === 1) return "unica";
+  if (n > 1) return "varias";
+  return "ninguna";
+}
+
+function pidioSinConexion(body) {
+  const valor = body?.sin_conexion ?? body?.sinConexion;
+  return valor === true || valor === "true" || valor === 1;
+}
+
+function errorCompra(message, status, code, extra = {}) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  Object.assign(err, extra);
+  return err;
+}
+
+/**
+ * Decisión pura. No elige la primera línea si hay varias.
+ * Una conexión explícita solo vale si es la propia del usuario (conexionPropia).
+ * No usa campañas de remarketing.
+ */
+const OPERACION_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PAGINA_CONEXIONES_COMPRA = 1000;
+const PAGINAS_MAX_CONEXIONES_COMPRA = 50;
+
+function leerOperacionId(body) {
+  const raw = body?.operacion_id ?? body?.operacionId ?? body?.idempotency_key ?? null;
+  if (raw == null || String(raw).trim() === "") return null;
+  const id = String(raw).trim().toLowerCase();
+  if (!OPERACION_UUID.test(id)) {
+    throw errorCompra("operacion_id inválido", 400, "OPERACION_INVALIDA");
+  }
+  return id;
+}
+
+/**
+ * Una página llena no demuestra que el catálogo terminó.
+ * Si la página viene completa y no aporta ids nuevos, la paginación no avanza:
+ * el catálogo queda incompleto y no se puede asociar una línea sola.
+ */
+function evaluarPaginaCatalogoConexiones(vistos, filasPagina, tamano) {
+  const pagina = Array.isArray(filasPagina) ? filasPagina : [];
+  const filas = [];
+  let nuevos = 0;
+  for (const row of pagina) {
+    const clave = claveConexion(row?.id);
+    if (!clave || vistos.has(clave)) continue;
+    vistos.add(clave);
+    filas.push(row);
+    nuevos += 1;
+  }
+  if (pagina.length < tamano) return { filas, estado: "completo" };
+  if (nuevos === 0) return { filas, estado: "incompleto" };
+  return { filas, estado: "continuar" };
+}
+
+function conCatalogo(lista, completo) {
+  const out = Array.from(lista || []);
+  Object.defineProperty(out, "catalogoCompleto", {
+    value: completo === true,
+    enumerable: false,
   });
+  return out;
+}
+
+function decidirConexionCompra({
+  conexionSolicitada = "",
+  sinConexion = false,
+  conexionesValidas = [],
+  conexionPropia = null,
+  catalogoCompleto = true,
+} = {}) {
+  const solicitada = textoConexion(conexionSolicitada);
+  if (solicitada) {
+    const propiaId = textoConexion(conexionPropia?.id);
+    if (!propiaId || claveConexion(propiaId) !== claveConexion(solicitada)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "CONEXION_AJENA",
+        error: "La conexión de WhatsApp no pertenece a este usuario",
+      };
+    }
+    return { ok: true, conexionWhatsappId: propiaId, modo: "explicita" };
+  }
+
+  if (sinConexion) {
+    return { ok: true, conexionWhatsappId: null, modo: "sin_conexion" };
+  }
+
+  const validas = Array.isArray(conexionesValidas) ? conexionesValidas : [];
+  const listaIncompleta = catalogoCompleto === false;
+  if (listaIncompleta || validas.length > 1) {
+    return {
+      ok: false,
+      status: 409,
+      code: "CONEXION_COMPRA_REQUERIDA",
+      error: listaIncompleta
+        ? "No se pudo confirmar la lista completa de líneas de este cliente. Elige la línea de la compra o regístrala sin asociar ninguna. Si no la asocias, el remarketing de esas líneas puede continuar."
+        : "Este cliente tiene varias líneas de WhatsApp. Selecciona en cuál se realizó la compra, o registra la compra sin asociar una línea. Si no la asocias, el remarketing de esas líneas puede continuar.",
+      conexiones: validas,
+    };
+  }
+  if (validas.length === 1) {
+    return {
+      ok: true,
+      conexionWhatsappId: textoConexion(validas[0].id),
+      modo: "unica",
+    };
+  }
+  return { ok: true, conexionWhatsappId: null, modo: "ninguna" };
+}
+
+async function leerConexionesUsuario(usuarioId) {
+  const filas = [];
+  const vistos = new Set();
+  let offset = 0;
+
+  for (let pagina = 0; pagina < PAGINAS_MAX_CONEXIONES_COMPRA; pagina += 1) {
+    const page = await supabaseGet(
+      `conexiones_whatsapp?usuario_id=eq.${uidEnc(usuarioId)}` +
+        `&select=id,nombre,numero,phone_id&order=id.asc` +
+        `&limit=${PAGINA_CONEXIONES_COMPRA}&offset=${offset}`
+    );
+    const avance = evaluarPaginaCatalogoConexiones(
+      vistos,
+      page,
+      PAGINA_CONEXIONES_COMPRA
+    );
+    filas.push(...avance.filas);
+    if (avance.estado === "completo") return { filas, completo: true };
+    if (avance.estado === "incompleto") return { filas, completo: false };
+    offset += Array.isArray(page) ? page.length : 0;
+    if (!page?.length) return { filas, completo: false };
+  }
+
+  return { filas, completo: false };
+}
+
+async function listarConexionesDelUsuario(usuarioId) {
+  const catalogo = await leerConexionesUsuario(usuarioId);
+  return catalogo.filas;
+}
+
+async function existeConversacionEnConexion(usuarioId, numero, conexionId) {
+  const rows = await supabaseGet(
+    `conversaciones?usuario_id=eq.${uidEnc(usuarioId)}` +
+      `&cliente_numero=eq.${encodeURIComponent(numero)}` +
+      `&conexion_whatsapp_id=eq.${encodeURIComponent(conexionId)}` +
+      `&select=id&limit=1`
+  );
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+async function obtenerConexionPropia(usuarioId, conexionId) {
+  const id = textoConexion(conexionId);
+  if (!usuarioId || !id) return null;
+
+  const directas = await supabaseGet(
+    `conexiones_whatsapp?id=eq.${encodeURIComponent(id)}&usuario_id=eq.${uidEnc(usuarioId)}&select=id,nombre,numero,phone_id&limit=1`
+  );
+  if (directas[0]) return directas[0];
+
+  const propias = await listarConexionesDelUsuario(usuarioId);
+  return (
+    propias.find((row) => claveConexion(row?.id) === claveConexion(id)) || null
+  );
+}
+
+/**
+ * Conexiones del cliente según conversaciones existentes, solo si
+ * además pertenecen al usuario. No consulta seguimientos ni remarketing.
+ */
+async function listarConexionesValidasDeCliente(usuarioId, numero) {
+  const n = normalizeNumero(numero);
+  if (!usuarioId || !n) return conCatalogo([], true);
+
+  const catalogo = await leerConexionesUsuario(usuarioId);
+  let completo = catalogo.completo;
+  const validas = [];
+
+  for (const row of catalogo.filas) {
+    const id = textoConexion(row?.id);
+    if (!id) continue;
+    try {
+      const existe = await existeConversacionEnConexion(usuarioId, n, id);
+      if (!existe) continue;
+      validas.push({
+        id,
+        nombre: textoConexion(row.nombre),
+        numero: textoConexion(row.numero),
+        etiqueta: etiquetaConexionCompra(row),
+      });
+    } catch (err) {
+      completo = false;
+      log(
+        "no se pudo confirmar la conversación de una línea:",
+        err.response?.data || err.message
+      );
+    }
+  }
+
+  validas.sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, "es"));
+  return conCatalogo(validas, completo);
+}
+
+async function resolverConexionParaCompraManual(usuarioId, numero, body = {}) {
+  const datos = body && typeof body === "object" ? body : {};
+  const solicitada = textoConexion(
+    datos.conexion_whatsapp_id ?? datos.conexionWhatsappId
+  );
+
+  let conexionPropia = null;
+  if (solicitada) {
+    conexionPropia = await obtenerConexionPropia(usuarioId, solicitada);
+  }
+
+  const sinConexion = pidioSinConexion(datos);
+  const conexionesValidas =
+    solicitada || sinConexion
+      ? conCatalogo([], true)
+      : await listarConexionesValidasDeCliente(usuarioId, numero);
+
+  const decision = decidirConexionCompra({
+    conexionSolicitada: solicitada,
+    sinConexion,
+    conexionesValidas,
+    conexionPropia,
+    catalogoCompleto: conexionesValidas.catalogoCompleto !== false,
+  });
+
+  if (!decision.ok) {
+    throw errorCompra(decision.error, decision.status, decision.code, {
+      conexiones: decision.conexiones,
+    });
+  }
+
+  return decision;
+}
+
+async function registrarCompraManual(usuarioId, numero, body = {}) {
+  const n = normalizeNumero(numero);
+  if (!n) {
+    throw errorCompra("Número de cliente inválido", 400, "NUMERO_INVALIDO");
+  }
+
+  const datos = body && typeof body === "object" ? body : {};
+  const operacionId = leerOperacionId(datos);
+  const { conexionWhatsappId, modo } = await resolverConexionParaCompraManual(
+    usuarioId,
+    n,
+    datos
+  );
+
+  log("compra manual", {
+    numero: n,
+    modo,
+    conexion_whatsapp_id: conexionWhatsappId,
+    operacion_id: operacionId,
+  });
+
+  const resultado = { repetida: false };
+  const fila = await registrarConversion({
+    usuarioId,
+    clienteNumero: n,
+    conexionWhatsappId,
+    valor: datos.valor || 0,
+    moneda: datos.moneda || "USD",
+    origen: "manual",
+    conversionId: operacionId,
+    exigirRegistro: true,
+    resultado,
+  });
+  if (!fila?.id) {
+    throw errorCompra(
+      "No se pudo registrar la conversión",
+      502,
+      "CONVERSION_NO_REGISTRADA"
+    );
+  }
+
   await supabasePatch(
-    `clientes?numero=eq.${encodeURIComponent(numero)}&usuario_id=eq.${uidEnc(usuarioId)}`,
+    `clientes?numero=eq.${encodeURIComponent(n)}&usuario_id=eq.${uidEnc(usuarioId)}`,
     {
       estado_embudo: "compro",
       ultima_actividad: new Date().toISOString(),
     }
   );
-  await registrarHistorial(
-    usuarioId,
-    numero,
-    "compra",
-    "Compra registrada",
-    String(valor)
-  );
-  return getCliente(usuarioId, numero);
+  if (!resultado.repetida) {
+    await registrarHistorial(
+      usuarioId,
+      n,
+      "compra",
+      "Compra registrada",
+      String(datos.valor ?? "")
+    );
+  }
+  const perfil = await getCliente(usuarioId, n);
+  return {
+    ...perfil,
+    compra: {
+      conexion_whatsapp_id: conexionWhatsappId,
+      modo,
+      sin_conexion: !conexionWhatsappId,
+    },
+  };
 }
 
 async function crearRecordatorio(usuarioId, numero, body) {
@@ -1091,6 +1413,10 @@ module.exports = {
   addEtiqueta,
   removeEtiqueta,
   registrarCompraManual,
+  resolverConexionParaCompraManual,
+  listarConexionesValidasDeCliente,
+  decidirConexionCompra,
+  evaluarPaginaCatalogoConexiones,
   crearRecordatorio,
   bloquearCliente,
   desbloquearCliente,

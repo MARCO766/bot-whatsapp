@@ -1,16 +1,22 @@
+const axios = require("axios");
 const {
   enviarTextoWhatsApp,
   enviarMediaWhatsApp,
 } = require("../whatsappService");
-const { normalizarConexionId } = require("./seguimientoV2Repository");
+const { normalizarConexionId, obtenerPorId } = require("./seguimientoV2Repository");
 const {
   obtenerConexionItem,
   existeMensajePorSeguimientoV2Id,
   resolverConexionV2,
 } = require("./seguimientoV2Guards");
 const { logSegV2Test, logSegV2TestVariant } = require("./seguimientoV2TestLog");
-const { MOTIVO_VENTANA_WHATSAPP_CERRADA } = require("./constants");
+const {
+  MOTIVO_VENTANA_WHATSAPP_CERRADA,
+  ESTADOS_SEGUIMIENTO_V2,
+  FAMILIA_REMARKETING,
+} = require("./constants");
 const { evaluarVentana24hSeguimientoV2 } = require("./seguimientoV2Ventana24h");
+const { nowUtc } = require("./timestamps");
 const {
   asegurarCopiaConversacionSeguimientoV2,
 } = require("./seguimientoV2MediaStorage");
@@ -56,6 +62,191 @@ function normalizarTipoMedia(tipo) {
   if (t === "pdf" || t === "document" || t === "doc" || t === "documento") return "document";
   if (t === "imagen" || t === "image") return "image";
   return t;
+}
+
+function textoId(valor) {
+  if (valor == null) return "";
+  return String(valor).trim();
+}
+
+function fechaMs(valor) {
+  const ms = new Date(valor).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function esFamiliaRemarketing(item) {
+  return textoId(item?.familia) === FAMILIA_REMARKETING;
+}
+
+/**
+ * Conversión del mismo usuario, cliente y conexión cuya fecha es
+ * igual o posterior al envío programado (run_at).
+ * Una fecha ausente no se trata como anterior: también bloquea.
+ * No cruza otra conexión ni otro cliente.
+ */
+function conversionPosteriorAlEnvioProgramado(registro, filas) {
+  const usuario = textoId(registro?.usuario_id);
+  const cliente = textoId(registro?.cliente_numero);
+  const conexion = textoId(registro?.conexion_whatsapp_id);
+  if (!usuario || !cliente || !conexion) return null;
+
+  const runMs = fechaMs(registro?.run_at);
+  for (const row of Array.isArray(filas) ? filas : []) {
+    if (textoId(row?.usuario_id) !== usuario) continue;
+    if (textoId(row?.cliente_numero) !== cliente) continue;
+    if (textoId(row?.conexion_whatsapp_id) !== conexion) continue;
+    const ms = fechaMs(row?.creado_en);
+    if (ms == null || runMs == null || ms >= runMs) return row;
+  }
+  return null;
+}
+
+function headersSupabase() {
+  const key = process.env.SUPABASE_SECRET_KEY;
+  return {
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json",
+    Prefer: "return=representation",
+  };
+}
+
+async function buscarConversionesRemarketing(registro) {
+  const base = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SECRET_KEY;
+  if (!base || !key) {
+    throw new Error("supabase_no_disponible");
+  }
+
+  const url =
+    `${base}/rest/v1/crm_conversiones` +
+    `?usuario_id=eq.${encodeURIComponent(textoId(registro.usuario_id))}` +
+    `&cliente_numero=eq.${encodeURIComponent(textoId(registro.cliente_numero))}` +
+    `&conexion_whatsapp_id=eq.${encodeURIComponent(textoId(registro.conexion_whatsapp_id))}` +
+    `&select=id,usuario_id,cliente_numero,conexion_whatsapp_id,creado_en` +
+    `&order=creado_en.desc&limit=20`;
+
+  const response = await axios.get(url, { headers: headersSupabase() });
+  const filas = Array.isArray(response.data) ? response.data : [];
+  return conversionPosteriorAlEnvioProgramado(registro, filas);
+}
+
+async function cancelarRemarketingSiProcesando(registro) {
+  const base = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SECRET_KEY;
+  if (!base || !key || !registro?.id) return null;
+
+  const ahora = nowUtc();
+  const url =
+    `${base}/rest/v1/seguimientos_v2` +
+    `?id=eq.${encodeURIComponent(textoId(registro.id))}` +
+    `&estado=eq.${encodeURIComponent(ESTADOS_SEGUIMIENTO_V2.PROCESANDO)}` +
+    `&familia=eq.${encodeURIComponent(FAMILIA_REMARKETING)}`;
+
+  const response = await axios.patch(
+    url,
+    {
+      estado: ESTADOS_SEGUIMIENTO_V2.CANCELADO,
+      cancelado_en: ahora,
+      updated_at: ahora,
+      error_detalle: "conversion_registrada",
+    },
+    { headers: headersSupabase() }
+  );
+
+  return (response.data || [])[0] || null;
+}
+
+/**
+ * Puerta exclusiva de Remarketing.
+ *
+ * El sender la consulta antes de entrar al transporte. La última lectura es otra
+ * llamada a esta misma función, dentro de enviarTextoWhatsApp y enviarMediaWhatsApp,
+ * inmediatamente antes del POST HTTP a graph.facebook.com. Esa llamada solo existe
+ * si las opciones traen comprobarRemarketingAntesDelPost. Seguimiento V2 no la trae.
+ *
+ * La consulta termina antes de la llamada externa. No hay transacción abierta
+ * durante el POST. Ventana residual: si la compra se registra después de esta
+ * lectura y antes de que Meta acepte el mensaje, el envío todavía puede salir.
+ * Esta puerta no cubre esa carrera.
+ *
+ * Seguimiento V2 no entra aquí: solo familia === remarketing.
+ */
+async function ultimaPuertaRemarketing(item, deps = {}) {
+  if (!esFamiliaRemarketing(item)) {
+    return { bloquear: false };
+  }
+
+  const leer = deps.obtenerPorId || obtenerPorId;
+  const buscar = deps.buscarConversionesRemarketing || buscarConversionesRemarketing;
+  const cancelar = deps.cancelarRemarketingSiProcesando || cancelarRemarketingSiProcesando;
+
+  let registro;
+  try {
+    registro = await leer(item.id);
+  } catch (err) {
+    console.log("[REMARKETING_PUERTA] no se pudo releer el registro", {
+      seguimiento_id: item.id ?? null,
+      motivo: err?.message || "error_lectura",
+    });
+    return { bloquear: true, motivo: "comprobacion_remarketing_no_disponible" };
+  }
+
+  if (!registro || textoId(registro.estado) !== ESTADOS_SEGUIMIENTO_V2.PROCESANDO) {
+    console.log("[REMARKETING_PUERTA] no enviar — ya no está procesando", {
+      seguimiento_id: item.id ?? null,
+      estado: registro?.estado ?? null,
+    });
+    return { bloquear: true, motivo: "ya_cancelado" };
+  }
+
+  if (!esFamiliaRemarketing(registro)) {
+    console.log("[REMARKETING_PUERTA] no enviar — ya no es remarketing", {
+      seguimiento_id: item.id ?? null,
+      familia: registro.familia ?? null,
+    });
+    return { bloquear: true, motivo: "familia_no_remarketing" };
+  }
+
+  let conversion;
+  try {
+    conversion = await buscar(registro);
+  } catch (err) {
+    console.log("[REMARKETING_PUERTA] no se pudo leer conversiones", {
+      seguimiento_id: item.id ?? null,
+      motivo: err?.message || "error_lectura",
+    });
+    return { bloquear: true, motivo: "comprobacion_remarketing_no_disponible" };
+  }
+
+  if (!conversion) {
+    return { bloquear: false };
+  }
+
+  try {
+    await cancelar(registro);
+  } catch (err) {
+    console.log("[REMARKETING_PUERTA] no se pudo cancelar el registro", {
+      seguimiento_id: registro.id ?? null,
+      motivo: err?.message || "error_cancelacion",
+    });
+  }
+
+  console.log("[REMARKETING_PUERTA] conversión vigente — sin POST a Meta", {
+    seguimiento_id: registro.id ?? null,
+    conversion_id: conversion.id ?? null,
+    conexion_whatsapp_id: textoId(registro.conexion_whatsapp_id),
+  });
+
+  return { bloquear: true, motivo: "conversion_registrada" };
+}
+
+function opcionesConPuertaInmediata(opciones, item, deps) {
+  if (!esFamiliaRemarketing(item)) return opciones;
+  return {
+    ...opciones,
+    comprobarRemarketingAntesDelPost: () => ultimaPuertaRemarketing(item, deps),
+  };
 }
 
 async function enviarSeguimientoV2(item, opts = {}) {
@@ -135,7 +326,20 @@ async function enviarSeguimientoV2(item, opts = {}) {
         });
       }
 
-      resultado = await enviarTexto(numero, texto, opciones);
+      const puertaTexto = await ultimaPuertaRemarketing(item, deps);
+      if (puertaTexto.bloquear) {
+        return {
+          ok: false,
+          motivo: puertaTexto.motivo,
+          bloqueadoRemarketing: true,
+        };
+      }
+
+      resultado = await enviarTexto(
+        numero,
+        texto,
+        opcionesConPuertaInmediata(opciones, item, deps)
+      );
     } else {
       const mediaUrl = String(item.media_url || "").trim();
       if (!mediaUrl) {
@@ -162,9 +366,32 @@ async function enviarSeguimientoV2(item, opts = {}) {
         opcionesMedia.contenidoInbox = caption;
         if (copia.enlaceListo) opcionesMedia.segv2EnlaceListo = true;
       }
-      resultado = await enviarMedia(numero, tipoMedia, urlEnviar, caption, opcionesMedia);
+
+      const puertaMedia = await ultimaPuertaRemarketing(item, deps);
+      if (puertaMedia.bloquear) {
+        return {
+          ok: false,
+          motivo: puertaMedia.motivo,
+          bloqueadoRemarketing: true,
+        };
+      }
+
+      resultado = await enviarMedia(
+        numero,
+        tipoMedia,
+        urlEnviar,
+        caption,
+        opcionesConPuertaInmediata(opcionesMedia, item, deps)
+      );
     }
   } catch (err) {
+    if (err?.bloqueoRemarketing) {
+      return {
+        ok: false,
+        motivo: err.bloqueoRemarketing.motivo || "comprobacion_remarketing_no_disponible",
+        bloqueadoRemarketing: true,
+      };
+    }
     const motivo = motivoSinStorage(
       err.response?.data?.message || err.message || "error_envio"
     );
@@ -216,4 +443,6 @@ async function enviarSeguimientoV2(item, opts = {}) {
 module.exports = {
   enviarSeguimientoV2,
   buildOpcionesEnvioV2,
+  conversionPosteriorAlEnvioProgramado,
+  ultimaPuertaRemarketing,
 };

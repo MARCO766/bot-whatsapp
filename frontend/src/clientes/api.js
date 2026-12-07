@@ -30,7 +30,13 @@ async function request(path, options = {}) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(data.error || `Error (${res.status})`, "SERVER", res.status);
+    const err = new ApiError(
+      data.error || `Error (${res.status})`,
+      data.code || "SERVER",
+      res.status
+    );
+    if (Array.isArray(data.conexiones)) err.conexiones = data.conexiones;
+    throw err;
   }
   return data;
 }

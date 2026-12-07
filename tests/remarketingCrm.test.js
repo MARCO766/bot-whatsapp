@@ -558,10 +558,11 @@ async function testSinIntegracionOpenAI() {
   assert.ok(!openai.includes("remarketingCrm"));
   assert.ok(!openai.includes("textosRemarketing"));
   assert.ok(!openai.includes("remarketingCrmPrompt"));
-  assert.ok(!llamada.includes("flujoId"));
+  assert.ok(llamada.includes("flujoId"));
   assert.ok(!llamada.includes("remarketing"));
+  assert.ok(!llamada.includes("precioRemarketing"));
   assert.ok(!repo.includes("listarEnviadosPorAlcance"));
-  ok("10. OpenAI no recibe campañas de Remarketing ni cambia su historial");
+  ok("10. OpenAI recibe flujoId sin campañas ni textos de Remarketing en el historial");
 }
 
 async function main() {

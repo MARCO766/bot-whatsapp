@@ -127,7 +127,7 @@ export function useClientes() {
     if (vistaLista === "kanban") loadKanban();
     else loadList();
     if (perfilNumero) {
-      fetchCliente(perfilNumero).then((det) => setPerfil(det?.cliente || det)).catch(() => {});
+      fetchCliente(perfilNumero).then((det) => setPerfil(det)).catch(() => {});
     }
   }, 500);
 
@@ -247,8 +247,39 @@ export function useClientes() {
       run(() => patchEmbudo(numero, estado), "Embudo actualizado"),
     agregarEtiqueta: (numero, etiqueta) =>
       run(() => addEtiqueta(numero, etiqueta), "Etiqueta asignada"),
-    marcarCompra: (numero, valor) =>
-      run(() => registrarCompra(numero, { valor }), "Compra registrada"),
+    marcarCompra: async (numero, valorOBody) => {
+      const body =
+        valorOBody != null && typeof valorOBody === "object"
+          ? valorOBody
+          : { valor: valorOBody };
+      setSaving(true);
+      try {
+        await registrarCompra(numero, body);
+        await reloadAll();
+        showToast("Compra registrada");
+        return { ok: true };
+      } catch (err) {
+        const api = err instanceof ApiError ? err : new ApiError(err?.message || "Error", "SERVER");
+        if (api.status === 409 && api.code === "CONEXION_COMPRA_REQUERIDA") {
+          return {
+            ok: false,
+            status: 409,
+            code: api.code,
+            message: api.message,
+            conexiones: Array.isArray(api.conexiones) ? api.conexiones : [],
+          };
+        }
+        showToast(api.message || "Error", "error");
+        return {
+          ok: false,
+          status: api.status || 0,
+          code: api.code,
+          message: api.message,
+        };
+      } finally {
+        setSaving(false);
+      }
+    },
     recordatorio: (numero, body) =>
       run(() => crearRecordatorio(numero, body), "Recordatorio creado"),
     bloquear: (numero) => run(() => bloquearCliente(numero), "Bloqueado"),

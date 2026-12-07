@@ -3,6 +3,9 @@
  */
 const axios = require("axios");
 const { enviarPurchaseMetaDesdeConversion } = require("./metaService");
+const {
+  cancelarRemarketingPendientePorConversion,
+} = require("./openaiPrecioRemarketing");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
@@ -132,8 +135,67 @@ function normalizarMonedaISO(raw) {
   return parte.slice(0, 3).toUpperCase() || "USD";
 }
 
+function errorConversionNoRegistrada() {
+  const err = new Error("No se pudo registrar la conversión");
+  err.status = 502;
+  err.code = "CONVERSION_NO_REGISTRADA";
+  return err;
+}
+
+function esClaveDuplicada(error) {
+  const data = error?.response?.data;
+  const code = data?.code || data?.error?.code;
+  if (code === "23505") return true;
+  const message = String(data?.message || error?.message || "");
+  return error?.response?.status === 409 && /duplicate key/i.test(message);
+}
+
+function mismaOperacionRegistrada(row, payload) {
+  if (!row) return false;
+  if (String(row.usuario_id) !== String(payload.usuario_id)) return false;
+  if (String(row.cliente_numero || "").trim() !== String(payload.cliente_numero || "").trim()) {
+    return false;
+  }
+  if (normalizarValor(row.valor) !== normalizarValor(payload.valor)) return false;
+  if (normalizarMonedaISO(row.moneda) !== payload.moneda) return false;
+  if (normalizarConexionId(row.conexion_whatsapp_id) !== payload.conexion_whatsapp_id) {
+    return false;
+  }
+  if (normalizarOrigen(row.origen) !== payload.origen) return false;
+  return true;
+}
+
+async function leerConversionPorId(id) {
+  const res = await axios.get(
+    `${SUPABASE_URL}/rest/v1/crm_conversiones?id=eq.${encodeURIComponent(id)}&select=id,usuario_id,cliente_numero,conexion_whatsapp_id,valor,moneda,origen&limit=1`,
+    { headers: headers() }
+  );
+  const rows = Array.isArray(res.data) ? res.data : [];
+  return rows[0] || null;
+}
+
+async function cancelarRemarketingDeConversion(payload) {
+  try {
+    await cancelarRemarketingPendientePorConversion({
+      usuarioId: payload.usuario_id,
+      clienteNumero: payload.cliente_numero,
+      conexionWhatsappId: payload.conexion_whatsapp_id,
+      flujoId: payload.flujo_id,
+    });
+  } catch (cancelError) {
+    console.error(
+      "[PRECIO_REMARKETING] la conversión quedó registrada y el remarketing pendiente no se pudo cancelar",
+      cancelError?.message || cancelError
+    );
+  }
+}
+
 /**
  * @returns {Promise<object|null>} fila creada o null si falla / sin config
+ * conversionId, si viene, se guarda como id. La clave primaria ya existente
+ * hace idempotente la misma operación sin una columna nueva.
+ * exigirRegistro solo lo usa la compra manual: un fallo se propaga y no se
+ * disfraza de éxito.
  */
 async function registrarConversion({
   usuarioId,
@@ -145,8 +207,14 @@ async function registrarConversion({
   moneda = "USD",
   origen = "flujo",
   metadata = {},
+  conversionId = null,
+  exigirRegistro = false,
+  resultado = null,
 }) {
+  if (resultado && typeof resultado === "object") resultado.repetida = false;
+
   if (!SUPABASE_URL || !SUPABASE_KEY || !usuarioId || !clienteNumero) {
+    if (exigirRegistro) throw errorConversionNoRegistrada();
     return null;
   }
 
@@ -167,6 +235,7 @@ async function registrarConversion({
     origen: normalizarOrigen(origen),
     metadata: metadataNormalizado,
   };
+  if (conversionId) payload.id = conversionId;
 
   console.log("[CONVERSION] payload", JSON.stringify(payload));
 
@@ -177,8 +246,12 @@ async function registrarConversion({
       { headers: headers() }
     );
     const row = Array.isArray(res.data) ? res.data[0] : res.data;
+    if (!row?.id) {
+      if (exigirRegistro) throw errorConversionNoRegistrada();
+      return null;
+    }
     console.log("[CONVERSION] insert ok", {
-      id: row?.id || null,
+      id: row.id,
       cliente: payload.cliente_numero,
       conexion_whatsapp_id: payload.conexion_whatsapp_id,
       valor: payload.valor,
@@ -197,17 +270,54 @@ async function registrarConversion({
       nodoId: payload.nodo_id,
       origen: payload.origen,
       metadata: payload.metadata,
-      conversionId: row?.id || null,
+      conversionId: row.id,
     });
 
+    await cancelarRemarketingDeConversion(payload);
     return row;
   } catch (e) {
+    if (e?.code === "CONVERSION_NO_REGISTRADA") throw e;
+    if (payload.id && esClaveDuplicada(e)) {
+      return recuperarOperacionRepetida(payload, exigirRegistro, resultado);
+    }
     console.error(
       "[CONVERSION] insert error",
       e.response?.data || e.message
     );
+    if (exigirRegistro) throw errorConversionNoRegistrada();
     return null;
   }
+}
+
+async function recuperarOperacionRepetida(payload, exigirRegistro, resultado) {
+  let existente = null;
+  try {
+    existente = await leerConversionPorId(payload.id);
+  } catch (error) {
+    console.error(
+      "[CONVERSION] no se pudo leer la operación ya insertada",
+      error.response?.data || error.message
+    );
+    if (exigirRegistro) throw errorConversionNoRegistrada();
+    return null;
+  }
+
+  if (!mismaOperacionRegistrada(existente, payload)) {
+    const err = new Error(
+      "Esta operación de compra ya fue registrada con otros datos. No se creó otra conversión."
+    );
+    err.status = 409;
+    err.code = "OPERACION_COMPRA_DIVERGENTE";
+    throw err;
+  }
+
+  if (resultado && typeof resultado === "object") resultado.repetida = true;
+  console.log("[CONVERSION] operación repetida", {
+    id: existente.id,
+    cliente: payload.cliente_numero,
+  });
+  await cancelarRemarketingDeConversion(payload);
+  return existente;
 }
 
 function parseConversionFromNodo(nodo) {

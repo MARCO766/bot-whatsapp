@@ -587,6 +587,15 @@ window.MacBotOpenAIAgent = (function () {
     return lista;
   }
 
+  function normalizarPrecioRemarketingUi(valor) {
+    const texto = String(valor == null ? "" : valor)
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!texto) return "";
+    return texto.length > 160 ? texto.slice(0, 160) : texto;
+  }
+
   function productDataATexto(pd) {
     const p = pd || {};
     const lineas = [];
@@ -610,6 +619,7 @@ window.MacBotOpenAIAgent = (function () {
       temperature: 0.7,
       model: "gpt-4o-mini",
       openaiPrompt: "",
+      precioRemarketing: "",
       mediaLibrary: crearMediaLibraryPorDefecto(),
       caminos: [],
       routes: [],
@@ -711,6 +721,7 @@ window.MacBotOpenAIAgent = (function () {
       temperature: Number.isFinite(temp) ? Math.min(1, Math.max(0, temp)) : 0.7,
       model: String(src.model || "gpt-4o-mini").trim() || "gpt-4o-mini",
       openaiPrompt: openaiPrompt,
+      precioRemarketing: normalizarPrecioRemarketingUi(src.precioRemarketing),
       mediaLibrary: normalizarMediaLibrary(
         src.mediaLibrary,
         mode === "draft"
@@ -1352,6 +1363,10 @@ window.MacBotOpenAIAgent = (function () {
       document.getElementById("openaiAgentModel")?.value.trim() || "gpt-4o-mini";
     configActiva.openaiPrompt =
       document.getElementById("openaiAgentPrompt")?.value.trim() || "";
+    const precioEl = document.getElementById("openaiAgentPrecioRemarketing");
+    if (precioEl) {
+      configActiva.precioRemarketing = normalizarPrecioRemarketingUi(precioEl.value);
+    }
     syncCaminosDesdeDom();
     asegurarArraysCaminos(configActiva);
     if (document.getElementById("openaiAgentMediaLists")) {
@@ -2140,6 +2155,13 @@ window.MacBotOpenAIAgent = (function () {
       esc(configActiva.openaiPrompt || "") +
       "</textarea>" +
       '<p id="openaiAgentPromptAviso" class="oai-prompt-aviso" hidden></p></div></section>' +
+      '<section class="oai-card oai-card--precio-remarketing">' +
+      '<h5 class="oai-card__title">Precio Remarketing</h5>' +
+      '<p class="oai-card__hint">Opcional. OpenAI comunica este precio solo después de un envío confirmado de Remarketing CRM, y deja de usarlo cuando el cliente compra. Si está vacío, se mantiene el precio del prompt.</p>' +
+      '<div class="panel-campo oai-field"><label for="openaiAgentPrecioRemarketing">Precio de la oferta</label>' +
+      '<input id="openaiAgentPrecioRemarketing" class="oai-input" type="text" maxlength="160" placeholder="Ejemplo: 70 Bs." value="' +
+      esc(configActiva.precioRemarketing || "") +
+      '"></div></section>' +
       '<section class="oai-card oai-card--media-library">' +
       '<h5 class="oai-card__title">🖼 Biblioteca Multimedia IA</h5>' +
       '<p class="oai-card__hint">Listas de fotos que OpenAI podrá elegir por nombre (sin analizar imágenes).</p>' +
@@ -2201,6 +2223,7 @@ window.MacBotOpenAIAgent = (function () {
       "openaiAgentTemperature",
       "openaiAgentModel",
       "openaiAgentPrompt",
+      "openaiAgentPrecioRemarketing",
       "openaiAgentMediaEnabled",
       "openaiAgentPriorityMode",
     ].forEach(function (id) {

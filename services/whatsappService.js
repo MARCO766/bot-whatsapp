@@ -852,6 +852,33 @@ function falloDeRedSinRespuesta(error) {
   return !error?.response && Boolean(error?.request);
 }
 
+/**
+ * Última lectura de Remarketing. No hace nada si el envío no trajo el callback:
+ * Seguimiento V2 y el resto de los mensajes no entran aquí.
+ * Tiene que quedar inmediatamente antes del POST a graph.facebook.com.
+ */
+async function aplicarComprobacionRemarketingInmediata(opciones) {
+  const comprobar = opciones?.comprobarRemarketingAntesDelPost;
+  if (typeof comprobar !== "function") return;
+
+  let decision;
+  try {
+    decision = await comprobar();
+  } catch (err) {
+    const error = new Error("comprobacion_remarketing_no_disponible");
+    error.bloqueoRemarketing = { motivo: "comprobacion_remarketing_no_disponible" };
+    error.causa = err;
+    throw error;
+  }
+
+  if (decision && decision.bloquear !== true) return;
+
+  const motivo = decision?.motivo || "comprobacion_remarketing_no_disponible";
+  const error = new Error(motivo);
+  error.bloqueoRemarketing = { motivo };
+  throw error;
+}
+
 async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
   const opcionesEnvio = await completarOpcionesEnvio(opciones, numero);
 
@@ -881,6 +908,7 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
     console.log("[SEND DEBUG] payload whatsapp:", payloadWhatsapp);
     logMetaSendFinal(opcionesEnvio, numero, phoneIdEnviar);
     await aplicarGuardVentana24hPreMeta(opcionesEnvio, numero, inbox.conexionWhatsappId);
+    await aplicarComprobacionRemarketingInmediata(opcionesEnvio);
 
     const respuestaMeta = await axios.post(
       `https://graph.facebook.com/v19.0/${phoneIdEnviar}/messages`,
@@ -962,7 +990,11 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
       throw supabaseErr;
     }
   } catch (error) {
-    if (esSeguimientoBlockedError(error) || esWa24hGuardBlockError(error)) {
+    if (
+      error?.bloqueoRemarketing ||
+      esSeguimientoBlockedError(error) ||
+      esWa24hGuardBlockError(error)
+    ) {
       throw error;
     }
     const esSupabase =
@@ -1668,6 +1700,8 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
       return informeEntregaRm(opciones, { resultado: "no_enviado", wamid: null }, false);
     }
 
+    await aplicarComprobacionRemarketingInmediata(opcionesEnvio);
+
     const respuestaMeta = await axios.post(
       `https://graph.facebook.com/v19.0/${phoneIdEnviar}/messages`,
       payload,
@@ -1801,7 +1835,11 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
       row
     );
   } catch (error) {
-    if (esSeguimientoBlockedError(error) || esWa24hGuardBlockError(error)) {
+    if (
+      error?.bloqueoRemarketing ||
+      esSeguimientoBlockedError(error) ||
+      esWa24hGuardBlockError(error)
+    ) {
       throw error;
     }
     if (tipoApi === "image") {

@@ -1,4 +1,13 @@
 import React, { useState, useEffect } from "react";
+import {
+  aplicarErrorCompra,
+  asegurarOperacionId,
+  confirmarExitoCompra,
+  crearIdOperacion,
+  cuerpoCompra,
+  selectorCompraVisible,
+  SIN_LINEA,
+} from "./compraOperacion";
 
 function fmtDate(iso) {
   if (!iso) return "—";
@@ -34,10 +43,30 @@ export default function LeadProfile({
   const [etiquetaSel, setEtiquetaSel] = useState("");
   const [flujoSel, setFlujoSel] = useState("");
   const [valorCompra, setValorCompra] = useState("39");
+  const [conexionSel, setConexionSel] = useState("");
+  const [operacionId, setOperacionId] = useState(null);
+  const [compra409, setCompra409] = useState(null);
 
   useEffect(() => {
     if (perfil?.cliente) setNotas(perfil.cliente.notas || "");
   }, [perfil?.cliente?.numero, perfil?.cliente?.notas]);
+
+  useEffect(() => {
+    setConexionSel("");
+    setCompra409(null);
+  }, [perfil?.cliente?.numero]);
+
+  useEffect(() => {
+    const numero = perfil?.cliente?.numero;
+    if (!numero) return;
+    setOperacionId((actual) => {
+      const next = asegurarOperacionId(
+        { valor: valorCompra, operacionId: actual },
+        { numero, storage: window.localStorage, crearId: crearIdOperacion }
+      );
+      return next.operacionId || null;
+    });
+  }, [perfil?.cliente?.numero, valorCompra]);
 
   if (!perfil?.cliente && !loading) return null;
 
@@ -51,6 +80,60 @@ export default function LeadProfile({
     d.setDate(d.getDate() + dias);
     d.setHours(10, 0, 0, 0);
     onRecordatorio(c.numero, { nota, run_at: d.toISOString() });
+  }
+
+  const conexionesCompra = perfil?.conexionesCompra || [];
+  const modoConexion =
+    perfil?.conexionCompraModo ||
+    (conexionesCompra.length === 1
+      ? "unica"
+      : conexionesCompra.length > 1
+        ? "varias"
+        : "ninguna");
+  const conexiones409 = Array.isArray(compra409?.conexiones) ? compra409.conexiones : null;
+  const selectorVisible = selectorCompraVisible(modoConexion, conexiones409);
+  const lineasSelector = conexiones409 || (modoConexion === "varias" ? conexionesCompra : []);
+  const lineaUnica = !selectorVisible && modoConexion === "unica" ? conexionesCompra[0] : null;
+  const compraSinLinea = selectorVisible && conexionSel === SIN_LINEA;
+  const faltaElegirLinea = selectorVisible && !conexionSel;
+
+  async function confirmarCompra() {
+    if (!c || faltaElegirLinea) return;
+    const asegurado = asegurarOperacionId(
+      { valor: valorCompra, operacionId },
+      { numero: c.numero, storage: window.localStorage, crearId: crearIdOperacion }
+    );
+    if (asegurado.operacionId !== operacionId) setOperacionId(asegurado.operacionId);
+    const body = cuerpoCompra({
+      valor: valorCompra,
+      operacionId: asegurado.operacionId,
+      conexionSel,
+      forzarEleccion: selectorVisible,
+      lineaUnicaId: lineaUnica?.id,
+    });
+    const payload = body.sin_conexion ? { ...body, sin_conexion: true } : body;
+    const res = await onMarcarCompra(c.numero, payload);
+    if (res?.code === "CONEXION_COMPRA_REQUERIDA") {
+      const aplicado = aplicarErrorCompra(
+        { valor: valorCompra, operacionId: asegurado.operacionId, conexionSel },
+        { ...res, status: res.status || 409 }
+      );
+      setCompra409({
+        conexiones: aplicado.conexiones409 || [],
+        mensaje: aplicado.mensaje409 || res.message || "",
+      });
+      setConexionSel("");
+      return;
+    }
+    if (res?.ok) {
+      confirmarExitoCompra(
+        { valor: valorCompra, operacionId: asegurado.operacionId },
+        { numero: c.numero, storage: window.localStorage }
+      );
+      setOperacionId(null);
+      setCompra409(null);
+      setConexionSel("");
+    }
   }
 
   return (
@@ -221,12 +304,59 @@ export default function LeadProfile({
                 <button
                   type="button"
                   className="crmBtn crmBtnPrimary"
-                  disabled={saving}
-                  onClick={() => onMarcarCompra(c.numero, parseFloat(valorCompra) || 0)}
+                  disabled={saving || faltaElegirLinea}
+                  onClick={confirmarCompra}
                 >
                   💰 Compra
                 </button>
               </div>
+              {lineaUnica && (
+                <p style={{ margin: "8px 0 0", color: "#94a3b8", fontSize: 13 }}>
+                  Esta compra se asociará a la línea {lineaUnica.etiqueta || lineaUnica.nombre || lineaUnica.numero}.
+                </p>
+              )}
+              {selectorVisible && (
+                <div style={{ marginTop: 8 }}>
+                  {compra409?.mensaje && (
+                    <p style={{ margin: "0 0 8px", color: "#fbbf24", fontSize: 13 }}>
+                      {compra409.mensaje}
+                    </p>
+                  )}
+                  <select
+                    value={conexionSel}
+                    onChange={(e) => setConexionSel(e.target.value)}
+                    style={{
+                      width: "100%",
+                      borderRadius: 10,
+                      padding: 8,
+                      background: "#111827",
+                      color: "#fff",
+                    }}
+                  >
+                    <option value="">Selecciona la línea donde se realizó la compra</option>
+                    {lineasSelector.map((linea) => (
+                      <option key={linea.id} value={linea.id}>
+                        {linea.etiqueta || linea.nombre || linea.numero || linea.id}
+                      </option>
+                    ))}
+                    <option value="__sin__">Registrar sin asociar a ninguna línea</option>
+                  </select>
+                  <p style={{ margin: "8px 0 0", color: "#fbbf24", fontSize: 13 }}>
+                    Si registras sin asociar, el remarketing podría continuar en las líneas de este cliente.
+                    La compra se guarda, pero ninguna línea deja de recibir remarketing.
+                  </p>
+                  {compraSinLinea && (
+                    <p style={{ margin: "8px 0 0", color: "#fbbf24", fontSize: 13 }}>
+                      Vas a registrar esta compra sin conexión. El valor se conserva y no se crea una segunda conversión.
+                    </p>
+                  )}
+                </div>
+              )}
+              {modoConexion === "ninguna" && !selectorVisible && (
+                <p style={{ margin: "8px 0 0", color: "#fbbf24", fontSize: 13 }}>
+                  No hay una conversación con una línea de WhatsApp. La compra se guardará sin conexión y no se podrá cancelar el remarketing de una línea específica.
+                </p>
+              )}
               <div className="crmQuickActions" style={{ marginTop: 8 }}>
                 <select
                   value={flujoSel}
