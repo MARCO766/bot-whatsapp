@@ -134,6 +134,20 @@ function instruccionDe(messages) {
   );
 }
 
+function instruccionCierreDe(messages) {
+  return (messages || []).find((m) =>
+    String(m.content || "").includes(
+      "Instrucción temporal de cierre de Precio Remarketing"
+    )
+  );
+}
+
+function assertInstruccionesExcluyentes(messages) {
+  const activa = instruccionDe(messages);
+  const cierre = instruccionCierreDe(messages);
+  assert.ok(!(activa && cierre));
+}
+
 function instalarMock() {
   gets = [];
   patches = [];
@@ -288,8 +302,10 @@ async function testDecisiones() {
   assert.strictEqual(compraEntreEnvios.aplica, true);
   assert.strictEqual(compraEntreEnvios.envio.id, "nuevo");
   assert.ok(compraEntreEnvios.instruccion.includes("70 Bs."));
+  assert.ok(!compraEntreEnvios.instruccion.includes("cierre de Precio Remarketing"));
   assert.ok(vigente.instruccion.includes("70 Bs."));
-  assert.ok(vigente.instruccion.includes("siguen vigentes"));
+  assert.ok(vigente.instruccion.includes("único precio vigente"));
+  assert.ok(!vigente.instruccion.includes("No reemplaza las instrucciones del producto"));
 
   const otraVez = decidir([envio()]);
   assert.strictEqual(otraVez.aplica, true);
@@ -307,6 +323,12 @@ async function testDecisiones() {
   );
   assert.strictEqual(posterior.aplica, false);
   assert.strictEqual(posterior.motivo, "conversion_posterior");
+  assert.ok(posterior.instruccion.includes("Instrucción temporal de cierre de Precio Remarketing"));
+  assert.ok(posterior.instruccion.includes("ya terminó"));
+  assert.ok(posterior.instruccion.includes("Ningún precio promocional"));
+  assert.ok(!posterior.instruccion.includes("único precio vigente"));
+  assert.ok(!posterior.instruccion.includes("100 Bs."));
+  assert.ok(!posterior.instruccion.includes("$29"));
 
   const anterior = decidir(
     [envio()],
@@ -322,6 +344,7 @@ async function testDecisiones() {
   assert.strictEqual(anterior.aplica, true);
   assert.strictEqual(anterior.motivo, "oferta_vigente");
   assert.ok(anterior.instruccion.includes("70 Bs."));
+  assert.ok(!anterior.instruccion.includes("cierre de Precio Remarketing"));
 
   const igual = decidir(
     [envio()],
@@ -385,6 +408,7 @@ async function testDecisiones() {
   );
   assert.strictEqual(ilegible.aplica, false);
   assert.strictEqual(ilegible.motivo, "conversion_no_comparable");
+  assert.strictEqual(ilegible.instruccion, "");
 
   const otraConexion = decidir(
     [envio()],
@@ -459,6 +483,12 @@ async function testConsultasYRespuesta() {
   assert.ok(productoDe(lastMessages).content.includes("Precio: 100 Bs."));
   assert.ok(!productoDe(lastMessages).content.includes("70 Bs."));
   assert.ok(instruccionDe(lastMessages).content.includes("70 Bs."));
+  assert.strictEqual(lastMessages[lastMessages.length - 1], instruccionDe(lastMessages));
+  assert.ok(
+    !instruccionDe(lastMessages).content.includes(
+      "No reemplaza las instrucciones del producto"
+    )
+  );
   const urlEnvio = consultasSeguimiento()[0];
   assert.ok(urlEnvio.includes("familia=eq.remarketing"));
   assert.ok(urlEnvio.includes("estado=eq.enviado"));
@@ -531,6 +561,10 @@ async function testConsultasYRespuesta() {
   );
   await responder(cfgPost, historial);
   assert.ok(!instruccionDe(lastMessages));
+  assert.ok(instruccionCierreDe(lastMessages));
+  assert.strictEqual(lastMessages[lastMessages.length - 1], instruccionCierreDe(lastMessages));
+  assert.ok(!instruccionCierreDe(lastMessages).content.includes("100 Bs."));
+  assertInstruccionesExcluyentes(lastMessages);
   assert.strictEqual(cfgPost.openaiPrompt, PROMPT);
 
   conversiones = [
@@ -575,6 +609,146 @@ async function testConsultasYRespuesta() {
   assert.ok(!instruccionDe(lastMessages));
   assert.ok(productoDe(lastMessages).content.includes("Precio: 100 Bs."));
   ok("15. Si Supabase falla se mantiene el precio del prompt y una sola llamada");
+}
+
+async function testPrioridadAbsoluta() {
+  instalarMock();
+  const prompt =
+    "Eres un vendedor.\nEl precio promocional vigente es de $29 MXN.\nCuando pregunten el precio, informa $29 MXN.";
+  const historial = [
+    { role: "assistant", text: "Ahora: solo $29 MXN" },
+    { role: "user", text: "A cuánto esta" },
+  ];
+  const copiaHistorial = JSON.stringify(historial);
+
+  seguimientos = [];
+  conversiones = [];
+  createCalls = 0;
+  const sinEnvio = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: prompt, precioRemarketing: "20 MXN" })
+  );
+  await generarReply(sinEnvio, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.ok(!instruccionDe(lastMessages));
+  assert.strictEqual(lastMessages[lastMessages.length - 1].role, "user");
+  assert.strictEqual(lastMessages[lastMessages.length - 1].content, "A cuánto esta");
+  assert.ok(productoDe(lastMessages).content.includes("$29 MXN"));
+  assert.ok(!productoDe(lastMessages).content.includes("20 MXN"));
+  assert.strictEqual(sinEnvio.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaHistorial);
+  ok("prioridad. Sin Remarketing confirmado sigue el precio del prompt");
+
+  seguimientos = [envio()];
+  createCalls = 0;
+  const conOferta = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: prompt, precioRemarketing: "20 MXN" })
+  );
+  await generarReply(conOferta, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  const ultima = lastMessages[lastMessages.length - 1];
+  assert.strictEqual(ultima.role, "system");
+  assert.strictEqual(ultima, instruccionDe(lastMessages));
+  assert.ok(ultima.content.includes("único precio vigente"));
+  assert.ok(ultima.content.includes("20 MXN"));
+  assert.ok(ultima.content.includes("precio anterior"));
+  assert.ok(!ultima.content.includes("No reemplaza las instrucciones del producto"));
+  const idx29 = lastMessages.findIndex(
+    (m) => m.role === "assistant" && String(m.content).includes("$29 MXN")
+  );
+  const idxPregunta = lastMessages.findIndex(
+    (m) => m.role === "user" && m.content === "A cuánto esta"
+  );
+  assert.ok(idx29 >= 0 && idx29 < lastMessages.length - 1);
+  assert.ok(idxPregunta >= 0 && idxPregunta < lastMessages.length - 1);
+  assert.ok(productoDe(lastMessages).content.includes("$29 MXN"));
+  assert.ok(!productoDe(lastMessages).content.includes("20 MXN"));
+  assert.strictEqual(conOferta.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaHistorial);
+  ok("prioridad. La instrucción de 20 MXN queda al final sin reescribir prompt ni historial");
+
+  createCalls = 0;
+  const citaConfig = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: prompt, precioRemarketing: "20 MXN" })
+  );
+  const historialCita = [
+    { role: "assistant", text: "Ahora: solo $29 MXN" },
+    { role: "user", text: "Ahí dice 29" },
+  ];
+  const copiaCita = JSON.stringify(historialCita);
+  await generarReply(citaConfig, "Ahí dice 29", historialCita, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  const finCita = lastMessages[lastMessages.length - 1];
+  assert.strictEqual(finCita.role, "system");
+  assert.ok(finCita.content.includes("20 MXN"));
+  assert.ok(finCita.content.includes("Si el cliente menciona el precio anterior"));
+  const cita = lastMessages.find((m) => m.role === "user" && m.content === "Ahí dice 29");
+  assert.ok(cita);
+  assert.ok(lastMessages.indexOf(cita) < lastMessages.length - 1);
+  assert.ok(
+    lastMessages.some((m) => m.role === "assistant" && m.content === "Ahora: solo $29 MXN")
+  );
+  assert.strictEqual(citaConfig.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historialCita), copiaCita);
+  ok("prioridad. «Ahí dice 29» mantiene la instrucción final de 20 MXN");
+
+  conversiones = [
+    {
+      id: "c-post-prio",
+      usuario_id: ALCANCE.usuarioId,
+      cliente_numero: ALCANCE.numero,
+      conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+      creado_en: "2026-12-03T12:00:00.000Z",
+    },
+  ];
+  createCalls = 0;
+  const cerrado = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: prompt, precioRemarketing: "20 MXN" })
+  );
+  const historialPromo = [
+    { role: "assistant", text: "La promo está en 20 MXN." },
+    { role: "user", text: "A cuánto esta" },
+  ];
+  const copiaPromo = JSON.stringify(historialPromo);
+  await generarReply(cerrado, "A cuánto esta", historialPromo, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.ok(!instruccionDe(lastMessages));
+  const cierrePrio = instruccionCierreDe(lastMessages);
+  assert.ok(cierrePrio);
+  assert.strictEqual(lastMessages[lastMessages.length - 1], cierrePrio);
+  assert.ok(!cierrePrio.content.includes("$29"));
+  assert.ok(!cierrePrio.content.includes("29 MXN"));
+  assert.ok(
+    lastMessages.some(
+      (m) => m.role === "assistant" && m.content === "La promo está en 20 MXN."
+    )
+  );
+  assertInstruccionesExcluyentes(lastMessages);
+  assert.strictEqual(cerrado.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaHistorial);
+  assert.strictEqual(JSON.stringify(historialPromo), copiaPromo);
+  ok("prioridad. La compra posterior quita la oferta y agrega el cierre");
+
+  conversiones = [];
+  createCalls = 0;
+  const antiguo = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: prompt })
+  );
+  await generarReply(antiguo, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.strictEqual(antiguo.precioRemarketing, "");
+  assert.ok(!instruccionDe(lastMessages));
+  assert.strictEqual(antiguo.openaiPrompt, prompt);
+
+  const vacio = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: prompt, precioRemarketing: "   " })
+  );
+  const createsAntes = createCalls;
+  await generarReply(vacio, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls - createsAntes, 1);
+  assert.ok(!instruccionDe(lastMessages));
+  assert.strictEqual(vacio.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaHistorial);
+  ok("prioridad. Nodo antiguo y campo vacío conservan el comportamiento anterior");
 }
 
 async function testCancelacionPorCompra() {
@@ -657,6 +831,10 @@ function testAislamiento() {
   assert.ok(!rm.includes("precioRemarketing"));
   assert.ok(!lector.includes("precioRemarketing"));
   assert.ok(!limite.includes("precioRemarketing"));
+  for (const fuente of [ia, flow, worker, repo, rm, lector, limite]) {
+    assert.ok(!fuente.includes("Instrucción temporal de cierre de Precio Remarketing"));
+    assert.ok(!fuente.includes("construirInstruccionPrecioRemarketingVencido"));
+  }
   assert.ok(ui.includes('id="openaiAgentPrecioRemarketing"'));
   assert.ok(ui.includes("precioRemarketing: normalizarPrecioRemarketingUi"));
   assert.strictEqual(ui.includes("openaiAgentPrecioRemarketing"), true);
@@ -840,10 +1018,236 @@ function testPanel() {
   ok("panel. El campo se carga, se guarda y no altera el prompt");
 }
 
+function conversionEn(creadoEn, extra) {
+  return {
+    id: "c-" + creadoEn,
+    usuario_id: ALCANCE.usuarioId,
+    cliente_numero: ALCANCE.numero,
+    conexion_whatsapp_id: ALCANCE.conexionWhatsappId,
+    flujo_id: ALCANCE.flujoId,
+    creado_en: creadoEn,
+    ...extra,
+  };
+}
+
+function configPrecio(prompt, precio) {
+  const cfg = { version: 1, openaiPrompt: prompt };
+  if (precio !== undefined) cfg.precioRemarketing = precio;
+  return parseOpenAIAgentFromNodo(nodoOpenAI(cfg));
+}
+
+async function testCierreOferta() {
+  instalarMock();
+  const prompt =
+    "Eres un vendedor.\nEl precio promocional vigente es de $29 MXN.\nCuando pregunten el precio, informa $29 MXN.";
+  const historial = [
+    { role: "user", text: "¿sigue la promo?" },
+    { role: "assistant", text: "Sí, la promo está en 20 MXN." },
+  ];
+
+  seguimientos = [envio()];
+  conversiones = [conversionEn("2026-12-03T12:00:00.000Z")];
+  createCalls = 0;
+  const copiaPosterior = JSON.stringify(historial);
+  const cerrado = configPrecio(prompt, "20 MXN");
+  await generarReply(cerrado, "A cuánto esta", historial, [], null, ALCANCE);
+  const cierre = instruccionCierreDe(lastMessages);
+  assert.strictEqual(createCalls, 1);
+  assert.strictEqual(cerrado._precioRemarketingResuelto.aplica, false);
+  assert.strictEqual(cerrado._precioRemarketingResuelto.motivo, "conversion_posterior");
+  assert.ok(!instruccionDe(lastMessages));
+  assert.ok(cierre);
+  assert.strictEqual(lastMessages[lastMessages.length - 1], cierre);
+  assert.ok(cierre.content.includes("La promoción anterior ya terminó."));
+  assert.ok(cierre.content.includes("Ningún precio promocional mencionado"));
+  assert.ok(cierre.content.includes("precio normal definido en las instrucciones originales"));
+  assert.ok(cierre.content.includes("Si la pregunta actual no es sobre el precio"));
+  assert.ok(cierre.content.includes("No ofrezcas descuentos adicionales"));
+  assert.ok(!cierre.content.includes("$29"));
+  assert.ok(!cierre.content.includes("29 MXN"));
+  assert.ok(!cierre.content.includes("100 Bs"));
+  assert.ok(productoDe(lastMessages).content.includes("$29 MXN"));
+  assert.ok(!productoDe(lastMessages).content.includes("20 MXN"));
+  assert.ok(
+    lastMessages.some(
+      (m) => m.role === "assistant" && m.content === "Sí, la promo está en 20 MXN."
+    )
+  );
+  assert.strictEqual(cerrado.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaPosterior);
+  assertInstruccionesExcluyentes(lastMessages);
+  ok("cierre. La compra posterior anula el precio promocional del historial");
+
+  seguimientos = [envio()];
+  conversiones = [conversionEn("2026-11-20T12:00:00.000Z")];
+  createCalls = 0;
+  const copiaAnterior = JSON.stringify(historial);
+  const anterior = configPrecio(prompt, "20 MXN");
+  await generarReply(anterior, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.strictEqual(anterior._precioRemarketingResuelto.motivo, "oferta_vigente");
+  assert.ok(instruccionDe(lastMessages).content.includes("único precio vigente"));
+  assert.ok(instruccionDe(lastMessages).content.includes("20 MXN"));
+  assert.ok(!instruccionCierreDe(lastMessages));
+  assert.strictEqual(lastMessages[lastMessages.length - 1], instruccionDe(lastMessages));
+  assert.strictEqual(anterior.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaAnterior);
+  assertInstruccionesExcluyentes(lastMessages);
+  ok("cierre. Una compra anterior al envío mantiene la oferta activa");
+
+  seguimientos = [
+    envio({ id: "viejo", enviado_en: "2026-11-01T00:00:00.000Z" }),
+    envio({ id: "nuevo", enviado_en: ENVIADO_EN }),
+  ];
+  conversiones = [conversionEn("2026-11-15T00:00:00.000Z")];
+  createCalls = 0;
+  const copiaNueva = JSON.stringify(historial);
+  const renovada = configPrecio(prompt, "20 MXN");
+  await generarReply(renovada, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.strictEqual(renovada._precioRemarketingResuelto.aplica, true);
+  assert.strictEqual(renovada._precioRemarketingResuelto.envio.id, "nuevo");
+  assert.ok(instruccionDe(lastMessages).content.includes("20 MXN"));
+  assert.ok(!instruccionCierreDe(lastMessages));
+  assert.strictEqual(lastMessages[lastMessages.length - 1], instruccionDe(lastMessages));
+  assert.strictEqual(renovada.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaNueva);
+  assertInstruccionesExcluyentes(lastMessages);
+  ok("cierre. Un Remarketing nuevo posterior a la compra recupera la oferta");
+
+  seguimientos = [];
+  conversiones = [conversionEn("2026-12-03T12:00:00.000Z")];
+  createCalls = 0;
+  const copiaSinEnvio = JSON.stringify(historial);
+  const sinEnvio = configPrecio(prompt, "20 MXN");
+  await generarReply(sinEnvio, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.strictEqual(sinEnvio._precioRemarketingResuelto.motivo, "envio_no_confirmado");
+  assert.strictEqual(sinEnvio._precioRemarketingResuelto.instruccion, "");
+  assert.ok(!instruccionDe(lastMessages));
+  assert.ok(!instruccionCierreDe(lastMessages));
+  assert.strictEqual(lastMessages[lastMessages.length - 1].content, "A cuánto esta");
+  assert.strictEqual(sinEnvio.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaSinEnvio);
+  ok("cierre. Sin Remarketing confirmado no hay instrucción de cierre");
+
+  createCalls = 0;
+  gets = [];
+  const copiaVacio = JSON.stringify(historial);
+  const vacio = configPrecio(prompt, "   ");
+  await generarReply(vacio, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.strictEqual(gets.length, 0);
+  assert.strictEqual(vacio.precioRemarketing, "");
+  assert.ok(!instruccionCierreDe(lastMessages));
+  assert.strictEqual(vacio.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaVacio);
+
+  createCalls = 0;
+  gets = [];
+  const sinCampo = configPrecio(prompt);
+  await generarReply(sinCampo, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.strictEqual(gets.length, 0);
+  assert.strictEqual(sinCampo.precioRemarketing, "");
+  assert.ok(!instruccionCierreDe(lastMessages));
+  assert.strictEqual(sinCampo.openaiPrompt, prompt);
+  ok("cierre. Campo vacío o sin configurar no consulta ni cierra una oferta");
+
+  seguimientos = [envio()];
+  conversiones = [conversionEn("2026-12-03T12:00:00.000Z")];
+  fallarLectura = true;
+  createCalls = 0;
+  const copiaError = JSON.stringify(historial);
+  const conError = configPrecio(prompt, "20 MXN");
+  await generarReply(conError, "A cuánto esta", historial, [], null, ALCANCE);
+  assert.strictEqual(createCalls, 1);
+  assert.strictEqual(conError._precioRemarketingResuelto.motivo, "error_consulta");
+  assert.strictEqual(conError._precioRemarketingResuelto.instruccion, "");
+  assert.ok(!instruccionDe(lastMessages));
+  assert.ok(!instruccionCierreDe(lastMessages));
+  assert.strictEqual(conError.openaiPrompt, prompt);
+  assert.strictEqual(JSON.stringify(historial), copiaError);
+  fallarLectura = false;
+  ok("cierre. Un error de consulta no inventa el cierre ni una segunda llamada");
+
+  const base = {
+    aplica: false,
+    motivo: "conversion_no_comparable",
+    instruccion: "NO DEBE ENVIARSE",
+  };
+  const ajenos = [
+    "sin_precio",
+    "envio_no_confirmado",
+    "alcance_incompleto",
+    "conversion_no_comparable",
+    "envio_sin_fecha",
+    "error_consulta",
+  ];
+  for (const motivo of ajenos) {
+    const cfg = configPrecio(prompt, "20 MXN");
+    cfg._precioRemarketingResuelto = { ...base, motivo };
+    const mensajes = construirMensajesOpenAI(
+      cfg,
+      "A cuánto esta",
+      historial,
+      [],
+      false,
+      null,
+      ALCANCE
+    );
+    assert.ok(!instruccionCierreDe(mensajes), motivo);
+    assert.ok(!mensajes.some((m) => m.content === "NO DEBE ENVIARSE"), motivo);
+    assert.strictEqual(JSON.stringify(historial), copiaPosterior);
+  }
+
+  const soloCierre = configPrecio(prompt, "20 MXN");
+  soloCierre._precioRemarketingResuelto = {
+    aplica: false,
+    motivo: "conversion_posterior",
+    instruccion: "Instrucción temporal de cierre de Precio Remarketing\nLa promoción anterior ya terminó.",
+  };
+  const mensajesCierre = construirMensajesOpenAI(
+    soloCierre,
+    "A cuánto esta",
+    historial,
+    [],
+    false,
+    null,
+    ALCANCE
+  );
+  assert.ok(instruccionCierreDe(mensajesCierre));
+  assert.strictEqual(mensajesCierre[mensajesCierre.length - 1], instruccionCierreDe(mensajesCierre));
+  assert.ok(!instruccionDe(mensajesCierre));
+
+  const soloOferta = configPrecio(prompt, "20 MXN");
+  soloOferta._precioRemarketingResuelto = {
+    aplica: true,
+    motivo: "oferta_vigente",
+    instruccion: "Instrucción temporal de Precio Remarketing\nEl precio del campo Precio Remarketing es el único precio vigente: 20 MXN.",
+  };
+  const mensajesOferta = construirMensajesOpenAI(
+    soloOferta,
+    "A cuánto esta",
+    historial,
+    [],
+    false,
+    null,
+    ALCANCE
+  );
+  assert.ok(instruccionDe(mensajesOferta));
+  assert.ok(!instruccionCierreDe(mensajesOferta));
+  assert.strictEqual(mensajesOferta[mensajesOferta.length - 1], instruccionDe(mensajesOferta));
+  assert.strictEqual(JSON.stringify(historial), copiaPosterior);
+  ok("cierre. La instrucción de cierre solo sale con conversion_posterior");
+}
+
 async function main() {
   try {
     await testDecisiones();
     await testConsultasYRespuesta();
+    await testPrioridadAbsoluta();
+    await testCierreOferta();
     await testCancelacionPorCompra();
     testAislamiento();
     testPanel();

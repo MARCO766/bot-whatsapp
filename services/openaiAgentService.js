@@ -1029,11 +1029,6 @@ function construirMensajesOpenAI(
     });
   }
 
-  const precioResuelto = config?._precioRemarketingResuelto;
-  if (precioResuelto?.aplica && precioResuelto.instruccion) {
-    messages.push({ role: "system", content: precioResuelto.instruccion });
-  }
-
   const hist = historialParaOpenAI(chatHistory);
   const ultimo = hist[hist.length - 1];
   const texto = String(mensajeLead || "").trim();
@@ -1041,6 +1036,14 @@ function construirMensajesOpenAI(
   messages.push(...hist);
   if (!ultimo || ultimo.role !== "user" || ultimo.content !== texto) {
     if (texto) messages.push({ role: "user", content: texto });
+  }
+
+  const precioResuelto = config?._precioRemarketingResuelto;
+  const enviarInstruccionPrecio =
+    !!precioResuelto?.instruccion &&
+    (precioResuelto.aplica || precioResuelto.motivo === "conversion_posterior");
+  if (enviarInstruccionPrecio) {
+    messages.push({ role: "system", content: precioResuelto.instruccion });
   }
 
   return messages;

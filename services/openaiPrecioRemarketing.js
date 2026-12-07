@@ -107,13 +107,32 @@ function conversionQueCierraOferta(envio, conversiones, alcance) {
 function construirInstruccionPrecioRemarketing(precio) {
   return (
     "Instrucción temporal de Precio Remarketing para esta respuesta.\n" +
-    "No reemplaza las instrucciones del producto: siguen vigentes el tono, los argumentos, los beneficios, las respuestas y la estrategia de venta.\n" +
-    "El Remarketing CRM ya fue enviado a este cliente y la oferta sigue vigente porque no hay una compra registrada que la cierre.\n" +
-    "Comunica exactamente este precio: " +
+    "El precio del campo Precio Remarketing es el único precio vigente: " +
     precio +
     ".\n" +
-    "Sustituye únicamente el precio que comunicas.\n" +
-    "No inventes descuentos adicionales ni cambies otras condiciones comerciales."
+    "Cualquier otro precio que aparezca en las instrucciones del producto, en el historial o en un mensaje anterior es el precio anterior, no el precio vigente.\n" +
+    "Si el cliente menciona el precio anterior, aclara con amabilidad que ahora tiene la promoción vigente y responde con este precio: " +
+    precio +
+    ".\n" +
+    "Conserva el producto, los beneficios, los argumentos, las condiciones, el tono y la estrategia comercial.\n" +
+    "No inventes descuentos adicionales ni cambies la moneda.\n" +
+    "Responde directamente a la pregunta actual del cliente."
+  );
+}
+
+function construirInstruccionPrecioRemarketingVencido(precio) {
+  return (
+    "Instrucción temporal de cierre de Precio Remarketing para esta respuesta.\n" +
+    "La promoción anterior ya terminó.\n" +
+    "El precio promocional anterior, " +
+    precio +
+    ", ya no está vigente y no debe ofrecerse ni confirmarse.\n" +
+    "Ningún precio promocional mencionado en el historial o en una respuesta anterior sigue vigente.\n" +
+    "Respeta el precio normal definido en las instrucciones originales del producto.\n" +
+    "Si el cliente menciona un precio promocional anterior, aclara con amabilidad que esa promoción ya terminó y responde con el precio de las instrucciones del producto.\n" +
+    "Si la pregunta actual no es sobre el precio, no menciones la promoción ni el precio.\n" +
+    "No ofrezcas descuentos adicionales ni cambies la moneda.\n" +
+    "Responde directamente a la pregunta actual del cliente."
   );
 }
 
@@ -134,6 +153,8 @@ function resultado(parcial) {
  * El precio promocional aplica si hay un envío confirmado de este
  * flujo, cliente y conexión y ninguna conversión del mismo usuario,
  * cliente y conexión con creado_en igual o posterior a enviado_en.
+ * Si esa conversión existe, la oferta no aplica y la instrucción de
+ * cierre solo viaja en la llamada. No reescribe el prompt ni el historial.
  */
 function decidirPrecioRemarketing({ precio, envios, conversiones, alcance }) {
   const precioNorm = normalizarPrecioRemarketing(precio);
@@ -164,6 +185,10 @@ function decidirPrecioRemarketing({ precio, envios, conversiones, alcance }) {
       consultado: true,
       precio: precioNorm,
       envio,
+      instruccion:
+        cierre.motivo === "conversion_posterior"
+          ? construirInstruccionPrecioRemarketingVencido(precioNorm)
+          : "",
     });
   }
 
@@ -378,6 +403,7 @@ module.exports = {
   PRECIO_MAX,
   normalizarPrecioRemarketing,
   construirInstruccionPrecioRemarketing,
+  construirInstruccionPrecioRemarketingVencido,
   elegirEnvioRemarketingValido,
   decidirPrecioRemarketing,
   resolverCondicionPrecioRemarketing,
