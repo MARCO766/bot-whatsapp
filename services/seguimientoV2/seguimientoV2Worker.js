@@ -210,6 +210,27 @@ async function procesarSeguimientoV2Item(item, opts = {}) {
 
   if (!resultado.ok) {
     const motivo = resultado.motivo || "error_envio";
+    if (motivo === "comprobacion_crm_no_disponible") {
+      const liberado = await actualizarSiEn(
+        reservado.id,
+        ESTADOS_SEGUIMIENTO_V2.PENDIENTE,
+        [ESTADOS_SEGUIMIENTO_V2.PROCESANDO],
+        { error_detalle: motivo }
+      );
+      if (liberado) {
+        logSegV2Test({
+          campana_id: reservado.campana_id,
+          seguimiento_v2_id: reservado.id,
+          conexion_whatsapp_id: conexionId,
+          estado: ESTADOS_SEGUIMIENTO_V2.PENDIENTE,
+          paso_index: reservado.paso_index,
+          cliente_numero: reservado.cliente_numero,
+          prueba: "worker",
+          motivo,
+        });
+      }
+      return { ok: false, motivo };
+    }
     await marcarFallido(reservado, motivo, motivo, deps);
     logSegV2Test({
       campana_id: reservado.campana_id,

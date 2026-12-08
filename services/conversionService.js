@@ -6,6 +6,9 @@ const { enviarPurchaseMetaDesdeConversion } = require("./metaService");
 const {
   cancelarRemarketingPendientePorConversion,
 } = require("./openaiPrecioRemarketing");
+const {
+  cancelarSeguimientosCrmPorConversion,
+} = require("./seguimiento/cancelarSeguimientosPorCompra");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
@@ -174,17 +177,32 @@ async function leerConversionPorId(id) {
   return rows[0] || null;
 }
 
+function alcanceDeCompra(payload) {
+  return {
+    usuarioId: payload.usuario_id,
+    clienteNumero: payload.cliente_numero,
+    conexionWhatsappId: payload.conexion_whatsapp_id,
+    flujoId: payload.flujo_id,
+  };
+}
+
 async function cancelarRemarketingDeConversion(payload) {
   try {
-    await cancelarRemarketingPendientePorConversion({
-      usuarioId: payload.usuario_id,
-      clienteNumero: payload.cliente_numero,
-      conexionWhatsappId: payload.conexion_whatsapp_id,
-      flujoId: payload.flujo_id,
-    });
+    await cancelarRemarketingPendientePorConversion(alcanceDeCompra(payload));
   } catch (cancelError) {
     console.error(
       "[PRECIO_REMARKETING] la conversión quedó registrada y el remarketing pendiente no se pudo cancelar",
+      cancelError?.message || cancelError
+    );
+  }
+}
+
+async function cancelarCrmDeConversion(payload) {
+  try {
+    await cancelarSeguimientosCrmPorConversion(alcanceDeCompra(payload));
+  } catch (cancelError) {
+    console.error(
+      "[CRM_COMPRA] la conversión quedó registrada y el seguimiento CRM no se pudo cancelar",
       cancelError?.message || cancelError
     );
   }
@@ -274,6 +292,7 @@ async function registrarConversion({
     });
 
     await cancelarRemarketingDeConversion(payload);
+    await cancelarCrmDeConversion(payload);
     return row;
   } catch (e) {
     if (e?.code === "CONVERSION_NO_REGISTRADA") throw e;
@@ -317,6 +336,7 @@ async function recuperarOperacionRepetida(payload, exigirRegistro, resultado) {
     cliente: payload.cliente_numero,
   });
   await cancelarRemarketingDeConversion(payload);
+  await cancelarCrmDeConversion(payload);
   return existente;
 }
 

@@ -853,11 +853,39 @@ function falloDeRedSinRespuesta(error) {
 }
 
 /**
- * Última lectura de Remarketing. No hace nada si el envío no trajo el callback:
- * Seguimiento V2 y el resto de los mensajes no entran aquí.
+ * Última lectura de compra para seguimiento CRM normal.
+ * No hace nada si el envío no trajo el callback.
+ * Remarketing sigue en su propia puerta.
+ */
+async function aplicarComprobacionCrmInmediata(opciones) {
+  const comprobar = opciones?.comprobarCrmAntesDelPost;
+  if (typeof comprobar !== "function") return;
+
+  let decision;
+  try {
+    decision = await comprobar();
+  } catch (err) {
+    const error = new Error("comprobacion_crm_no_disponible");
+    error.bloqueoCrm = { motivo: "comprobacion_crm_no_disponible" };
+    error.causa = err;
+    throw error;
+  }
+
+  if (decision && decision.bloquear !== true) return;
+
+  const motivo = decision?.motivo || "comprobacion_crm_no_disponible";
+  const error = new Error(motivo);
+  error.bloqueoCrm = { motivo };
+  throw error;
+}
+
+/**
+ * Última lectura de Remarketing. No hace nada si el envío no trajo el callback.
  * Tiene que quedar inmediatamente antes del POST a graph.facebook.com.
+ * La compra del CRM normal se comprueba en la misma llamada, antes de esta puerta.
  */
 async function aplicarComprobacionRemarketingInmediata(opciones) {
+  await aplicarComprobacionCrmInmediata(opciones);
   const comprobar = opciones?.comprobarRemarketingAntesDelPost;
   if (typeof comprobar !== "function") return;
 
@@ -992,6 +1020,7 @@ async function enviarTextoWhatsApp(numero, texto, opciones = {}) {
   } catch (error) {
     if (
       error?.bloqueoRemarketing ||
+      error?.bloqueoCrm ||
       esSeguimientoBlockedError(error) ||
       esWa24hGuardBlockError(error)
     ) {
@@ -1837,6 +1866,7 @@ async function enviarMediaWhatsApp(numero, tipo, mediaUrl, caption = "", opcione
   } catch (error) {
     if (
       error?.bloqueoRemarketing ||
+      error?.bloqueoCrm ||
       esSeguimientoBlockedError(error) ||
       esWa24hGuardBlockError(error)
     ) {
@@ -1911,6 +1941,7 @@ async function enviarBotonesWhatsApp(numero, texto, botones, opciones = {}) {
 
     logMetaSendFinal(opcionesEnvio, numero, phoneIdEnviar);
     await aplicarGuardVentana24hPreMeta(opcionesEnvio, numero, inbox.conexionWhatsappId);
+    await aplicarComprobacionCrmInmediata(opcionesEnvio);
 
     const respuestaMeta = await axios.post(
       `https://graph.facebook.com/v19.0/${phoneIdEnviar}/messages`,
@@ -2002,7 +2033,11 @@ async function enviarBotonesWhatsApp(numero, texto, botones, opciones = {}) {
     }
     return row;
   } catch (error) {
-    if (esSeguimientoBlockedError(error) || esWa24hGuardBlockError(error)) {
+    if (
+      error?.bloqueoCrm ||
+      esSeguimientoBlockedError(error) ||
+      esWa24hGuardBlockError(error)
+    ) {
       throw error;
     }
     console.log(

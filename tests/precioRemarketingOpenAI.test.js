@@ -859,12 +859,20 @@ async function testCancelacionPorCompra() {
   assert.strictEqual(seguimientos.find((f) => f.id === "proc").estado, "cancelado");
   assert.strictEqual(seguimientos.find((f) => f.id === "ya").estado, "enviado");
   assert.strictEqual(seguimientos.find((f) => f.id === "otro-flujo").estado, "pendiente");
-  assert.strictEqual(seguimientos.find((f) => f.id === "seguimiento").estado, "pendiente");
+  assert.strictEqual(seguimientos.find((f) => f.id === "seguimiento").estado, "cancelado");
   assert.strictEqual(seguimientos.find((f) => f.id === "otro-cliente").estado, "pendiente");
   assert.ok(patches[0].url.includes("familia=eq.remarketing"));
   assert.ok(patches[0].url.includes("estado=in.(pendiente,procesando)"));
   assert.ok(patches[0].url.includes("flujo_id=eq.flujo-1"));
   assert.strictEqual(patches[0].body.estado, "cancelado");
+  assert.ok(
+    patches.some(
+      (patch) =>
+        patch.url.includes("/seguimientos_v2") &&
+        patch.url.includes("familia=eq.seguimiento_crm_v2") &&
+        patch.url.includes("flujo_id=eq.flujo-1")
+    )
+  );
 
   const antes = patches.length;
   await cancelarRemarketingPendientePorConversion({
@@ -873,7 +881,7 @@ async function testCancelacionPorCompra() {
     flujoId: ALCANCE.flujoId,
   });
   assert.strictEqual(patches.length, antes);
-  ok("14. La compra cancela el remarketing pendiente del mismo alcance y no el resto");
+  ok("14. La compra cancela remarketing y el CRM normal del mismo flujo, y no el resto");
 }
 
 function testAislamiento() {

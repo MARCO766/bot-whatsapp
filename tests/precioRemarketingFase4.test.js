@@ -28,15 +28,18 @@ const axiosPatch = axios.patch;
 const axiosHead = axios.head;
 
 const BASE = "https://proj.supabase.co";
-const USER = "user-fase4";
+const USER = "11111111-1111-4111-8111-111111111111";
 const NUM = "591700111";
-const CONN = "conn-fase4";
+const CONN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const FLUJO = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 const RUN = "2026-12-06T12:00:00.000Z";
+const VISITA = "2026-12-06T11:00:00.000Z";
 const RAIZ = path.join(__dirname, "..");
 
 const eventos = [];
 let jpeg = Buffer.alloc(0);
 let cuerposMeta = [];
+let lecturasCrm = 0;
 
 let passed = 0;
 function ok(nombre) {
@@ -68,6 +71,45 @@ function instalarAxios() {
     }
     if (texto.includes("/rest/v1/conversaciones")) {
       return { data: [{ id: "conv-1" }], headers: {} };
+    }
+    if (texto.includes("/rest/v1/seguimientos_v2")) {
+      const idMatch = texto.match(/id=eq\.([^&]+)/);
+      return {
+        data: [
+          {
+            id: idMatch ? decodeURIComponent(idMatch[1]) : "seg-v2",
+            usuario_id: USER,
+            cliente_numero: NUM,
+            conexion_whatsapp_id: CONN,
+            familia: FAMILIA_SEGUIMIENTO_CRM_V2,
+            flujo_id: FLUJO,
+            estado: ESTADOS_SEGUIMIENTO_V2.PROCESANDO,
+            run_at: RUN,
+          },
+        ],
+        headers: {},
+      };
+    }
+    if (texto.includes("/rest/v1/flow_sessions")) {
+      return {
+        data: [
+          {
+            id: "sesion-fase4",
+            usuario_id: USER,
+            cliente_numero: NUM,
+            conexion_whatsapp_id: CONN,
+            flujo_id: FLUJO,
+            status: "active",
+            current_node_id: "nodo-fase4",
+            started_at: VISITA,
+          },
+        ],
+        headers: {},
+      };
+    }
+    if (texto.includes("/rest/v1/crm_conversiones")) {
+      lecturasCrm += 1;
+      return { data: [], headers: {} };
     }
     if (texto.includes("/storage/v1/object/")) {
       eventos.push("descarga:" + texto);
@@ -123,6 +165,7 @@ function restaurarAxios() {
 function limpiar() {
   eventos.length = 0;
   cuerposMeta = [];
+  lecturasCrm = 0;
 }
 
 function registro(extra = {}) {
@@ -361,7 +404,8 @@ async function main() {
   assert.ok(eventos.includes("post_meta"));
   assert.ok(!eventos.includes("puerta_final"));
   assert.strictEqual(cuerposMeta[0].text.body, "Hola seguimiento V2");
-  ok("5. Seguimiento V2 texto envía como antes y no consulta conversiones");
+  assert.ok(lecturasCrm >= 1);
+  ok("5. Seguimiento V2 texto envía si no hay compra de ese alcance y no usa la puerta de remarketing");
 
   limpiar();
   busquedas = 0;
@@ -397,6 +441,7 @@ async function main() {
   assert.ok(eventos.indexOf("copia_segv2") < eventos.indexOf("copia_central"));
   assert.ok(eventos.indexOf("copia_central") < eventos.indexOf("post_meta"));
   assert.ok(eventos.some((item) => item.startsWith("descarga:") && item.includes("/segv2/")));
+  assert.ok(lecturasCrm >= 1);
   assert.ok(!eventos.includes("puerta_final"));
   const enlace = cuerposMeta[0].image.link;
   assert.ok(enlace.includes("/conversations-media/"));

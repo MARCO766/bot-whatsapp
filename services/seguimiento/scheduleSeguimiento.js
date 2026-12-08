@@ -8,6 +8,9 @@ const {
 } = require("./seguimientoRepository");
 const { ESTADOS_SEGUIMIENTO } = require("./constants");
 const { nowUtc, toTimestamptzUtc } = require("./timestamps");
+const {
+  programacionBloqueadaPorCompra,
+} = require("./cancelarSeguimientosPorCompra");
 
 /** Checkpoint posterior al activador: mensajes hasta aquí no cuentan como respuesta. */
 function checkpointAlProgramar() {
@@ -101,6 +104,30 @@ async function programarSeguimientoNodo({
       campanaId: campanaActiva.campana_id,
       programados: 0,
       omitido: true,
+    };
+  }
+
+  const compra = await programacionBloqueadaPorCompra({
+    usuario_id: usuarioId,
+    cliente_numero: numero,
+    conexion_whatsapp_id: conexionId,
+    flujo_id: flujoId,
+    nodo_id: nodoId,
+  });
+  if (compra) {
+    console.log("[CRM_COMPRA] no se programa seguimiento legacy: ya hay compra", {
+      usuario_id: usuarioId,
+      cliente_numero: numero,
+      conexion_whatsapp_id: conexionId,
+      flujo_id: flujoId ?? null,
+      nodo_id: nodoId,
+      conversion_id: compra.id ?? null,
+    });
+    return {
+      campanaId: null,
+      programados: 0,
+      omitido: true,
+      motivo: "conversion_registrada",
     };
   }
 

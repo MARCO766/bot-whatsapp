@@ -138,7 +138,10 @@ function postsConversion() {
 }
 
 function patchesRemarketing() {
-  return http.patches.filter((item) => item.url.includes("/seguimientos_v2"));
+  return http.patches.filter(
+    (item) =>
+      item.url.includes("/seguimientos_v2") && item.url.includes("familia=eq.remarketing")
+  );
 }
 
 function linea(id, usuarioId, nombre) {
@@ -639,6 +642,11 @@ async function main() {
               obtenerPorId: async () => {
                 throw new Error("V2 no debe releer la puerta de remarketing");
               },
+              obtenerCrmPorId: async () => ({
+                ...pre,
+                estado: ESTADOS_SEGUIMIENTO_V2.PROCESANDO,
+              }),
+              buscarConversionCrm: async () => null,
               buscarConversionesRemarketing: async () => {
                 consultas += 1;
                 return { id: "no" };
@@ -672,6 +680,13 @@ async function main() {
     },
     {
       deps: depsEnvio({
+        obtenerCrmPorId: async () => ({
+          ...itemV2,
+          id: "seg-v2-media",
+          tipo: "imagen",
+          estado: ESTADOS_SEGUIMIENTO_V2.PROCESANDO,
+        }),
+        buscarConversionCrm: async () => null,
         buscarConversionesRemarketing: async () => {
           consultas += 1;
           return { id: "no" };
@@ -686,7 +701,7 @@ async function main() {
   assert.strictEqual(mediaV2.ok, true);
   assert.strictEqual(meta, 1);
   assert.strictEqual(consultas, 0);
-  ok("14. Seguimiento V2, texto y multimedia, no entra en la puerta de remarketing");
+  ok("14. Seguimiento V2, texto y multimedia, envía si no hay compra y no entra en la puerta de remarketing");
 
   const senderSrc = fs.readFileSync(
     path.join(RAIZ, "services/seguimientoV2/seguimientoV2Sender.js"),

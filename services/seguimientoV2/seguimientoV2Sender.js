@@ -20,6 +20,7 @@ const { nowUtc } = require("./timestamps");
 const {
   asegurarCopiaConversacionSeguimientoV2,
 } = require("./seguimientoV2MediaStorage");
+const { ultimaPuertaCrm } = require("../seguimiento/cancelarSeguimientosPorCompra");
 
 function buildOpcionesEnvioV2(item) {
   const conexionId = obtenerConexionItem(item);
@@ -242,10 +243,15 @@ async function ultimaPuertaRemarketing(item, deps = {}) {
 }
 
 function opcionesConPuertaInmediata(opciones, item, deps) {
-  if (!esFamiliaRemarketing(item)) return opciones;
+  if (esFamiliaRemarketing(item)) {
+    return {
+      ...opciones,
+      comprobarRemarketingAntesDelPost: () => ultimaPuertaRemarketing(item, deps),
+    };
+  }
   return {
     ...opciones,
-    comprobarRemarketingAntesDelPost: () => ultimaPuertaRemarketing(item, deps),
+    comprobarCrmAntesDelPost: () => ultimaPuertaCrm(item, deps),
   };
 }
 
@@ -334,6 +340,14 @@ async function enviarSeguimientoV2(item, opts = {}) {
           bloqueadoRemarketing: true,
         };
       }
+      const puertaCrmTexto = await ultimaPuertaCrm(item, deps);
+      if (puertaCrmTexto.bloquear) {
+        return {
+          ok: false,
+          motivo: puertaCrmTexto.motivo,
+          bloqueadoCrm: true,
+        };
+      }
 
       resultado = await enviarTexto(
         numero,
@@ -375,6 +389,14 @@ async function enviarSeguimientoV2(item, opts = {}) {
           bloqueadoRemarketing: true,
         };
       }
+      const puertaCrmMedia = await ultimaPuertaCrm(item, deps);
+      if (puertaCrmMedia.bloquear) {
+        return {
+          ok: false,
+          motivo: puertaCrmMedia.motivo,
+          bloqueadoCrm: true,
+        };
+      }
 
       resultado = await enviarMedia(
         numero,
@@ -390,6 +412,13 @@ async function enviarSeguimientoV2(item, opts = {}) {
         ok: false,
         motivo: err.bloqueoRemarketing.motivo || "comprobacion_remarketing_no_disponible",
         bloqueadoRemarketing: true,
+      };
+    }
+    if (err?.bloqueoCrm) {
+      return {
+        ok: false,
+        motivo: err.bloqueoCrm.motivo || "comprobacion_crm_no_disponible",
+        bloqueadoCrm: true,
       };
     }
     const motivo = motivoSinStorage(

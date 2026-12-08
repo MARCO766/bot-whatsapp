@@ -275,28 +275,56 @@ async function obtenerPendientesVencidos(limite = 40) {
   return pendientes;
 }
 
-async function actualizarEstado(id, estado, extra = {}) {
+function payloadActualizarEstado(estado, extra = {}) {
   const payload = {
     estado,
     actualizado_en: nowUtc(),
     ...extra,
   };
 
-  if (estado === ESTADOS_SEGUIMIENTO.ENVIADO) {
+  if (estado === ESTADOS_SEGUIMIENTO.ENVIADO && payload.enviado_en == null) {
     payload.enviado_en = nowUtc();
   }
-  if (estado === ESTADOS_SEGUIMIENTO.CANCELADO) {
+  if (estado === ESTADOS_SEGUIMIENTO.CANCELADO && payload.cancelado_en == null) {
     payload.cancelado_en = nowUtc();
   }
-  if (estado === ESTADOS_SEGUIMIENTO.RESPONDIDO) {
+  if (estado === ESTADOS_SEGUIMIENTO.RESPONDIDO && payload.respondido_en == null) {
     payload.respondido_en = nowUtc();
   }
 
+  return payload;
+}
+
+async function actualizarEstado(id, estado, extra = {}) {
   await axios.patch(
     `${SUPABASE_URL}/rest/v1/seguimientos_programados?id=eq.${id}`,
-    payload,
+    payloadActualizarEstado(estado, extra),
     { headers: headers({ Prefer: "return=minimal" }) }
   );
+}
+
+/**
+ * UPDATE condicional: solo si el registro está en estadosDesde.
+ * Devuelve la fila o null si la reserva ya no coincide.
+ */
+async function actualizarEstadoSiEn(id, estado, estadosDesde = [], extra = {}) {
+  const desde = (estadosDesde || [])
+    .map((item) => (item != null ? String(item).trim() : ""))
+    .filter(Boolean);
+  if (!id || !desde.length) return null;
+
+  const filtroEstado =
+    desde.length === 1
+      ? `estado=eq.${encodeURIComponent(desde[0])}`
+      : `estado=in.(${desde.map((item) => encodeURIComponent(item)).join(",")})`;
+
+  const response = await axios.patch(
+    `${SUPABASE_URL}/rest/v1/seguimientos_programados?id=eq.${encodeURIComponent(id)}&${filtroEstado}`,
+    payloadActualizarEstado(estado, extra),
+    { headers: headers({ Prefer: "return=representation" }) }
+  );
+
+  return (response.data || [])[0] || null;
 }
 
 async function cancelarCampana(campanaId, estado, motivo, opts = {}) {
@@ -718,6 +746,7 @@ module.exports = {
   obtenerSeguimientoPorId,
   obtenerPendientesVencidos,
   actualizarEstado,
+  actualizarEstadoSiEn,
   cancelarCampana,
   cancelarPendientesCliente,
   cancelarSeguimientosPendientesPorRemarketing,

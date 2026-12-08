@@ -6,6 +6,7 @@ const {
 const {
   obtenerPendientesVencidos,
   actualizarEstado,
+  actualizarEstadoSiEn,
   cancelarCampana,
   buildClaveDedupPaso,
   existePasoEnviadoOProcesando,
@@ -27,6 +28,10 @@ const {
   esSeguimientoBlockedError,
   CODIGOS_BLOQUEO,
 } = require("./seguimientoGuards");
+const {
+  esRecordatorioCrm,
+  ultimaPuertaCrmLegacy,
+} = require("./cancelarSeguimientosPorCompra");
 
 function obtenerConexionSeguimiento(item) {
   if (item?.conexion_whatsapp_id == null) return null;
@@ -116,7 +121,7 @@ function buildOpcionesEnvioSeguimiento(item) {
       "Seguimiento sin conexion_whatsapp_id — no se envía (multi-número)"
     );
   }
-  return {
+  const opciones = {
     usuarioId: item.usuario_id,
     conexionWhatsappId: conexionId,
     conexionWhatsappIdFila: item.conexion_whatsapp_id ?? conexionId,
@@ -127,6 +132,10 @@ function buildOpcionesEnvioSeguimiento(item) {
     pasoIndex: item.paso_index ?? null,
     clienteNumero: item.cliente_numero ?? null,
   };
+  if (!esRecordatorioCrm(item)) {
+    opciones.comprobarCrmAntesDelPost = () => ultimaPuertaCrmLegacy(item);
+  }
+  return opciones;
 }
 
 async function manejarBloqueoEnvioSeguimiento(error, reservado, io) {
@@ -154,6 +163,13 @@ async function manejarBloqueoEnvioSeguimiento(error, reservado, io) {
 }
 
 async function enviarMensajeSeguimiento(item) {
+  const puerta = await ultimaPuertaCrmLegacy(item);
+  if (puerta.bloquear) {
+    const error = new Error(puerta.motivo || "conversion_registrada");
+    error.bloqueoCrm = puerta;
+    throw error;
+  }
+
   const payload = item.mensaje_payload || {};
   const tipo = (item.mensaje_tipo || payload.tipo || "texto").toLowerCase();
   const opciones = buildOpcionesEnvioSeguimiento(item);
@@ -366,6 +382,29 @@ async function intentarReservarYEnviarPaso(item, io) {
     });
     return { ok: true };
   } catch (error) {
+    if (error?.bloqueoCrm) {
+      const motivo = error.bloqueoCrm.motivo || "conversion_registrada";
+      if (motivo === "comprobacion_crm_no_disponible") {
+        const liberado = await actualizarEstadoSiEn(
+          reservado.id,
+          ESTADOS_SEGUIMIENTO.PENDIENTE,
+          [ESTADOS_SEGUIMIENTO.PROCESANDO],
+          { error_detalle: motivo }
+        );
+        if (liberado) {
+          emitirEstadoSeguimiento(io, reservado, ESTADOS_SEGUIMIENTO.PENDIENTE);
+        }
+        return { ok: false, motivo };
+      }
+      if (motivo !== "ya_cancelado") {
+        await actualizarEstado(reservado.id, ESTADOS_SEGUIMIENTO.CANCELADO, {
+          error_detalle: motivo,
+        });
+        emitirEstadoSeguimiento(io, reservado, ESTADOS_SEGUIMIENTO.CANCELADO);
+      }
+      return { ok: false, motivo };
+    }
+
     if (esSeguimientoBlockedError(error)) {
       const bloqueo = await manejarBloqueoEnvioSeguimiento(error, reservado, io);
       if (bloqueo) return bloqueo;

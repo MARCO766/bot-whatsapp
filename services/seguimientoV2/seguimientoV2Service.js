@@ -11,6 +11,9 @@ const {
   aplicarVariantePasosTest,
 } = require("./seguimientoV2TestNode");
 const { logSegV2Test, logSegV2TestVariant } = require("./seguimientoV2TestLog");
+const {
+  programacionBloqueadaPorCompra,
+} = require("../seguimiento/cancelarSeguimientosPorCompra");
 
 function toTimestamptzUtc(value) {
   const date = value instanceof Date ? value : new Date(value);
@@ -67,6 +70,30 @@ async function programarSeguimientoV2EnFlujo({
       campanaId: campanaActiva.campana_id,
       programados: 0,
       omitido: true,
+    };
+  }
+
+  const compra = await programacionBloqueadaPorCompra({
+    usuario_id: usuarioId,
+    cliente_numero: numero,
+    conexion_whatsapp_id: conexionId,
+    flujo_id: flujoId,
+    nodo_id: nodoId,
+  });
+  if (compra) {
+    console.log("[CRM_COMPRA] no se programa seguimiento V2: ya hay compra", {
+      usuario_id: usuarioId,
+      cliente_numero: numero,
+      conexion_whatsapp_id: conexionId,
+      flujo_id: flujoId ?? null,
+      nodo_id: nodoId,
+      conversion_id: compra.id ?? null,
+    });
+    return {
+      campanaId: null,
+      programados: 0,
+      omitido: true,
+      motivo: "conversion_registrada",
     };
   }
 

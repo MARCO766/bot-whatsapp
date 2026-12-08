@@ -178,7 +178,10 @@ function patchesLeadCompro() {
 }
 
 function patchesRemarketing() {
-  return http.patches.filter((item) => item.url.includes("/seguimientos_v2"));
+  return http.patches.filter(
+    (item) =>
+      item.url.includes("/seguimientos_v2") && item.url.includes("familia=eq.remarketing")
+  );
 }
 
 function linea(id, nombre) {
