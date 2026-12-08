@@ -1365,10 +1365,103 @@ async function cancelarEsperaLectorPagoPorResetbot({
   }
 }
 
+/**
+ * Cierra solo la espera de comprobante cuando la flow_session expiró.
+ * No es RESETBOT: no usa estado_pago cancelado_resetbot y no cancela
+ * remarketing, seguimientos ni historial.
+ * Alcance: usuario_id + conexion_whatsapp_id + cliente_numero.
+ */
+async function cancelarEsperaLectorPagoPorExpiracion({
+  usuarioId,
+  clienteNumero,
+  conexionWhatsappId,
+}) {
+  const conexion = normalizarConexionId(conexionWhatsappId);
+
+  if (!conexion) {
+    console.log("[LECTOR_PAGO_EXPIRACION] omitido sin conexionWhatsappId", {
+      cliente_numero: clienteNumero,
+      usuario_id: usuarioId,
+    });
+    return { ok: false, filasCerradas: 0 };
+  }
+
+  if (!SUPABASE_URL || !SUPABASE_KEY || !usuarioId || !clienteNumero) {
+    return { ok: false, filasCerradas: 0 };
+  }
+
+  const ahora = new Date().toISOString();
+  const url =
+    `${SUPABASE_URL}/rest/v1/lector_pagos_estado?usuario_id=eq.${encodeURIComponent(
+      usuarioId
+    )}&cliente_numero=eq.${encodeURIComponent(
+      clienteNumero
+    )}${filtroConexionLector(conexion)}&esperando_pago=eq.true`;
+
+  const patchBody = {
+    esperando_pago: false,
+    estado_pago: "expirado_sesion",
+    actualizado_en: ahora,
+  };
+
+  try {
+    const res = await axios.patch(url, patchBody, {
+      headers: supabaseHeaders({
+        "Content-Type": "application/json",
+        Prefer: "return=representation",
+      }),
+    });
+    const filasCerradas = Array.isArray(res.data) ? res.data.length : 0;
+    console.log("[LECTOR_PAGO_EXPIRACION]", {
+      cliente_numero: clienteNumero,
+      conexion_whatsapp_id: conexion,
+      usuario_id: usuarioId,
+      filas_cerradas: filasCerradas,
+    });
+    return { ok: true, filasCerradas };
+  } catch (err) {
+    if (err.response?.status === 400 || err.response?.status === 422) {
+      try {
+        const res = await axios.patch(
+          url,
+          { esperando_pago: false, actualizado_en: ahora },
+          {
+            headers: supabaseHeaders({
+              "Content-Type": "application/json",
+              Prefer: "return=representation",
+            }),
+          }
+        );
+        const filasCerradas = Array.isArray(res.data) ? res.data.length : 0;
+        console.log("[LECTOR_PAGO_EXPIRACION]", {
+          cliente_numero: clienteNumero,
+          conexion_whatsapp_id: conexion,
+          usuario_id: usuarioId,
+          filas_cerradas: filasCerradas,
+          estado_propio: false,
+        });
+        return { ok: true, filasCerradas };
+      } catch (errMin) {
+        console.log(
+          "[LECTOR_PAGO_EXPIRACION] error:",
+          errMin.response?.data || errMin.message
+        );
+        return { ok: false, filasCerradas: 0 };
+      }
+    }
+    console.log(
+      "[LECTOR_PAGO_EXPIRACION] error:",
+      err.response?.data || err.message
+    );
+    return { ok: false, filasCerradas: 0 };
+  }
+}
+
 module.exports = {
   iniciarEsperaLectorPago,
   procesarImagenLectorPago,
   cancelarEsperaLectorPagoPorResetbot,
+  cancelarEsperaLectorPagoPorExpiracion,
   resolverFuenteImagenComprobante,
   prepararLecturaLector,
   compararPago,

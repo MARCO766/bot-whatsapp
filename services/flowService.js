@@ -2122,6 +2122,44 @@ async function reanudarFlujoIAPendiente(
 const mensajesEntrantesProcesados = new Map();
 const DEDUPE_MS = 120000;
 
+function reanudacionBloqueadaPorExpiracion(ciclo) {
+  return !!(ciclo && ciclo.expirada === true);
+}
+
+/**
+ * Limpieza propia de una expiración real.
+ * Solo estado temporal de esta entrada: usuario + conexión + número.
+ * No llama a RESETBOT y no borra mensajes, compras, conversiones,
+ * etiquetas, historial ni seguimientos.
+ */
+async function limpiarEstadosTemporalesPorExpiracion({
+  usuarioId,
+  conexionWhatsappId,
+  clienteNumero,
+} = {}) {
+  if (!usuarioId || !conexionWhatsappId || !clienteNumero) return;
+
+  const ia = require("./iaFlowSession");
+  const openai = require("./openaiAgentService");
+  const ai = require("./aiService");
+  const lector = require("./lectorPagoService");
+
+  await ia.cerrarSesionOpenAICompleta(
+    usuarioId,
+    conexionWhatsappId,
+    clienteNumero,
+    "route"
+  );
+  openai.limpiarLastReplies(usuarioId, conexionWhatsappId, clienteNumero);
+  openai.limpiarPaymentReaderStatus(usuarioId, conexionWhatsappId, clienteNumero);
+  ai.limpiarIAPaymentReaderStatus(usuarioId, conexionWhatsappId, clienteNumero);
+  await lector.cancelarEsperaLectorPagoPorExpiracion({
+    usuarioId,
+    conexionWhatsappId,
+    clienteNumero,
+  });
+}
+
 function mensajeEntranteYaProcesado(messageId) {
   if (!messageId) return false;
   const ahora = Date.now();
@@ -2191,9 +2229,11 @@ async function procesarMensajeEntrante(
     metaPhoneId: opts.metaPhoneId || null,
   };
 
-  // Flow Sessions — dueño de la continuidad (Fase 7).
-  // Si la sesión active no puede continuar: marcar expired, limpiar IA y caer a activadores.
-  // Sin Flow Session active → comportamiento idéntico al actual.
+  // Flow Sessions — dueño de la continuidad.
+  // Expiración real (active, finished o ya expired): limpiar estado temporal
+  // y no reanudar el nodo anterior. El mensaje sigue hacia los activadores.
+  // Cancelled de RESETBOT no entra aquí. Un error de evaluación tampoco.
+  let bloquearReanudacionPorExpiracion = false;
   if (conexionWhatsappIdEntrante) {
     try {
       const ciclo = await evaluarCicloVidaSesionFlujo({
@@ -2202,38 +2242,46 @@ async function procesarMensajeEntrante(
         clienteNumero: numero,
       });
 
-      if (ciclo.existe && ciclo.esActiva && !ciclo.puedeContinuar) {
-        console.log("[FLOW_SESSION_LIFECYCLE] no puede continuar — expirar y caer a activadores", {
+      if (reanudacionBloqueadaPorExpiracion(ciclo)) {
+        bloquearReanudacionPorExpiracion = true;
+        console.log("[FLOW_SESSION_LIFECYCLE] sesión expirada — limpiar y caer a activadores", {
           usuarioId,
           conexionWhatsappId: conexionWhatsappIdEntrante,
           numero,
           motivo: ciclo.motivo || null,
-          expirada: !!ciclo.expirada,
+          status: ciclo.status || null,
           flujoId: ciclo.sesion?.flujo_id || null,
         });
 
+        if (ciclo.esActiva) {
+          try {
+            await expirarSesion({
+              usuarioId,
+              conexionWhatsappId: conexionWhatsappIdEntrante,
+              clienteNumero: numero,
+              flujoId: ciclo.sesion?.flujo_id || null,
+              currentNodeId: ciclo.sesion?.current_node_id || undefined,
+            });
+          } catch (errExp) {
+            console.log(
+              "[FLOW_SESSION_LIFECYCLE] error al marcar expired",
+              errExp?.response?.data || errExp?.message || errExp
+            );
+          }
+        }
+
         try {
-          await expirarSesion({
+          await limpiarEstadosTemporalesPorExpiracion({
             usuarioId,
             conexionWhatsappId: conexionWhatsappIdEntrante,
             clienteNumero: numero,
-            flujoId: ciclo.sesion?.flujo_id || null,
-            currentNodeId: ciclo.sesion?.current_node_id || undefined,
           });
-        } catch (errExp) {
+        } catch (errLimpieza) {
           console.log(
-            "[FLOW_SESSION_LIFECYCLE] error al marcar expired",
-            errExp?.response?.data || errExp?.message || errExp
+            "[FLOW_SESSION_LIFECYCLE] error al limpiar estados temporales",
+            errLimpieza?.response?.data || errLimpieza?.message || errLimpieza
           );
         }
-
-        await cerrarSesionOpenAICompleta(
-          usuarioId,
-          conexionWhatsappIdEntrante,
-          numero,
-          "route"
-        );
-        // Fall through: sin reinicio automático; el runtime evalúa activadores como siempre.
       }
     } catch (errCiclo) {
       console.log(
@@ -2256,14 +2304,19 @@ async function procesarMensajeEntrante(
     filename: opts.filename || null,
     ...timingOptsFlujo,
   };
-  const sesionIAPendiente = conexionWhatsappIdEntrante
-    ? await obtenerSesionIAPendiente(usuarioId, conexionWhatsappIdEntrante, numero)
-    : null;
+  const sesionIAPendiente =
+    conexionWhatsappIdEntrante && !bloquearReanudacionPorExpiracion
+      ? await obtenerSesionIAPendiente(usuarioId, conexionWhatsappIdEntrante, numero)
+      : null;
   const tieneSesionOpenAIPendiente = !!(
     sesionIAPendiente?.flujoId && sesionIAPendiente?.nodoId
   );
 
-  if (esMediaComprobanteEntrante && tieneSesionOpenAIPendiente) {
+  if (
+    !bloquearReanudacionPorExpiracion &&
+    esMediaComprobanteEntrante &&
+    tieneSesionOpenAIPendiente
+  ) {
     console.log("[PAYMENT_READER_PRIORITY] media entrante, intentando OpenAI antes que V1", {
       numero,
       usuarioId,
@@ -2289,6 +2342,7 @@ async function procesarMensajeEntrante(
 
   const mediaVaAOcrOpenAI = esMediaComprobanteEntrante && tieneSesionOpenAIPendiente;
   if (
+    !bloquearReanudacionPorExpiracion &&
     !mediaVaAOcrOpenAI &&
     absorberMensajePaymentReaderValidating({
       usuarioId,
@@ -2302,6 +2356,7 @@ async function procesarMensajeEntrante(
   }
 
   if (
+    !bloquearReanudacionPorExpiracion &&
     !mediaVaAOcrOpenAI &&
     absorberMensajeIAPaymentReaderValidating({
       usuarioId,
@@ -2314,19 +2369,21 @@ async function procesarMensajeEntrante(
     return true;
   }
 
-  const reanudado = await reanudarFlujoIAPendiente(
-    numero,
-    texto,
-    usuarioId,
-    conexionWhatsappIdEntrante,
-    resumeOptsEntrante
-  );
-  if (reanudado) {
-    console.log("[FLUJO] reanudado IA/OpenAI pendiente OK");
-    return true;
+  if (!bloquearReanudacionPorExpiracion) {
+    const reanudado = await reanudarFlujoIAPendiente(
+      numero,
+      texto,
+      usuarioId,
+      conexionWhatsappIdEntrante,
+      resumeOptsEntrante
+    );
+    if (reanudado) {
+      console.log("[FLUJO] reanudado IA/OpenAI pendiente OK");
+      return true;
+    }
   }
 
-  if (messageTypeEntrante === "image") {
+  if (!bloquearReanudacionPorExpiracion && messageTypeEntrante === "image") {
     if (!tieneSesionOpenAIPendiente) {
       console.log("[PAYMENT_READER_PRIORITY] sin sesión OpenAI, usando V1 legacy", {
         numero,
@@ -2977,4 +3034,6 @@ module.exports = {
   procesarMensajeEntrante,
   reanudarFlujoIAPendiente,
   registrarConversion,
+  reanudacionBloqueadaPorExpiracion,
+  limpiarEstadosTemporalesPorExpiracion,
 };

@@ -35,6 +35,13 @@ const MOTIVO_NO_ACTIVE_SESSION = "NO_ACTIVE_SESSION";
 const MOTIVO_SESSION_EXPIRED = "SESSION_EXPIRED";
 
 /**
+ * Cerrojo de creación dentro de este proceso.
+ * Clave: usuario + conexión + número.
+ * No coordina réplicas ni procesos distintos.
+ */
+const creacionesSesionEnCurso = new Map();
+
+/**
  * Renovación por actividad (Fase 6 — documentado, no persistido en JSON aún).
  * renewOnActivity = true → el reloj principal es last_activity_at
  * (fallback: started_at si last_activity_at no existe).
@@ -72,14 +79,43 @@ function normalizarNodoInicio(currentNodeId) {
   return s !== "" ? s : NODO_INICIO_DEFAULT;
 }
 
+function claveCerrojoCreacionSesion(usuarioId, conexionWhatsappId, clienteNumero) {
+  return [
+    String(usuarioId || "").trim(),
+    String(conexionWhatsappId || "").trim(),
+    String(clienteNumero || "").trim(),
+  ].join("|");
+}
+
 /**
  * Crea una sesión de flujo (status=active, nodo por defecto Inicio).
  * expires_at = ahora + lifecycle si está habilitado; si no, NULL.
  *
  * Fase 4.5: antes de insertar, cancela cualquier sesión active del mismo
  * lead/línea (no toca finished / expired / cancelled).
+ *
+ * Si otra creación de la misma clave ya está en curso en este proceso,
+ * esta llamada espera esa misma creación y no inserta una segunda fila.
  */
-async function crearSesion({
+function crearSesion(args = {}) {
+  const key = claveCerrojoCreacionSesion(
+    args.usuarioId,
+    args.conexionWhatsappId,
+    args.clienteNumero
+  );
+  const enCurso = creacionesSesionEnCurso.get(key);
+  if (enCurso) return enCurso;
+
+  const trabajo = crearSesionUnica(args).finally(() => {
+    if (creacionesSesionEnCurso.get(key) === trabajo) {
+      creacionesSesionEnCurso.delete(key);
+    }
+  });
+  creacionesSesionEnCurso.set(key, trabajo);
+  return trabajo;
+}
+
+async function crearSesionUnica({
   usuarioId,
   conexionWhatsappId,
   clienteNumero,
@@ -446,10 +482,10 @@ function registrarCancelacionSesionFlujo({
 }
 
 /**
- * Motor de evaluación de ciclo de vida (Fase 3).
- * Fuente de verdad temporal: expires_at persistido.
- * Puede marcar status=expired (active|finished) y limpiar expires_at
- * si el lifecycle del flujo quedó deshabilitado.
+ * Motor de evaluación de ciclo de vida.
+ * Fuente de verdad temporal: expires_at ya persistido.
+ * No recalcula la duración, no renueva la ventana y no borra expires_at
+ * si el lifecycle no se puede leer o quedó deshabilitado.
  *
  * Entrada: solo identidad de conversación.
  * @param {{ usuarioId: string, conexionWhatsappId: string, clienteNumero: string }} payload
@@ -465,10 +501,10 @@ function registrarCancelacionSesionFlujo({
  *
  * Contratos:
  * - status: estado en DB tras la evaluación (puede haber mutado a expired).
- * - esActiva: true si la sesión era/es active y el runtime debe cortar continuidad
- *   (incluye el caso active→expired en este mismo tick, para no romper limpieza IA).
- * - expirada: true solo cuando esta evaluación detectó vencimiento por expires_at.
- * - expires_at NULL → nunca expirar automáticamente.
+ * - esActiva: true si la sesión era active (incluye active→expired en este tick).
+ * - expirada: la sesión ya estaba expired, o active|finished con expires_at vencido.
+ * - cancelled (RESETBOT) no es expiración.
+ * - expires_at NULL o inválido → no inventar un vencimiento.
  */
 async function evaluarCicloVidaSesionFlujo({
   usuarioId,
@@ -496,10 +532,8 @@ async function evaluarCicloVidaSesionFlujo({
   let sesionActual = sesion;
   const statusAlmacenado = textoStatusAlmacenado(sesionActual.status);
 
-  if (
-    statusAlmacenado === STATUS_CANCELLED ||
-    statusAlmacenado === STATUS_EXPIRED
-  ) {
+  // RESETBOT y cualquier cancelled: no es vencimiento y no se reescribe la fecha.
+  if (statusAlmacenado === STATUS_CANCELLED) {
     return {
       existe: true,
       sesion: sesionActual,
@@ -508,6 +542,19 @@ async function evaluarCicloVidaSesionFlujo({
       puedeContinuar: false,
       expirada: false,
       motivo: null,
+    };
+  }
+
+  // Ya expirada: sigue expirada aunque expires_at falte o aún no se haya leído el flujo.
+  if (statusAlmacenado === STATUS_EXPIRED) {
+    return {
+      existe: true,
+      sesion: sesionActual,
+      status: STATUS_EXPIRED,
+      esActiva: false,
+      puedeContinuar: false,
+      expirada: true,
+      motivo: MOTIVO_SESSION_EXPIRED,
     };
   }
 
@@ -527,37 +574,8 @@ async function evaluarCicloVidaSesionFlujo({
   }
 
   const eraActiva = statusAlmacenado === STATUS_DEFAULT;
-  const lifecycle = await resolverLifecycleDeSesion(sesionActual, usuarioId);
 
-  // Lifecycle deshabilitado: limpiar expires_at residual y nunca expirar.
-  if (!lifecycle.enabled) {
-    if (sesionActual.expires_at != null) {
-      try {
-        const limpiada = await actualizarFlowSessionPorId(sesionActual.id, {
-          expiresAt: null,
-        });
-        if (limpiada) sesionActual = limpiada;
-        else sesionActual = { ...sesionActual, expires_at: null };
-      } catch (err) {
-        console.log(
-          "[FLOW_SESSION_EVAL] no se pudo limpiar expires_at",
-          err?.response?.data || err?.message || err
-        );
-      }
-    }
-
-    return {
-      existe: true,
-      sesion: sesionActual,
-      status: statusAlmacenado,
-      esActiva: eraActiva,
-      puedeContinuar: eraActiva,
-      expirada: false,
-      motivo: null,
-    };
-  }
-
-  // Lifecycle habilitado: expires_at es la única fuente de verdad temporal.
+  // active|finished: manda expires_at persistido. No se consulta ni se altera el lifecycle.
   const evalExp = evaluarExpiracionPorExpiresAt(sesionActual);
 
   if (!evalExp.expirada) {
@@ -572,7 +590,7 @@ async function evaluarCicloVidaSesionFlujo({
     };
   }
 
-  // active|finished + expires_at <= now → expired
+  // active|finished + expires_at <= now → expired. La fecha guardada no se toca.
   try {
     const actualizada = await actualizarFlowSessionPorId(sesionActual.id, {
       status: STATUS_EXPIRED,
@@ -615,14 +633,6 @@ async function resolverLifecyclePorFlujo(usuarioId, flujoId) {
 
   const flujoData = await obtenerDataFlujoBuilder(usuarioId, flujoId);
   return leerLifecycleDesdeFlujoData(flujoData);
-}
-
-/**
- * Lee data.lifecycle del nodo Inicio del flujo asociado a la sesión.
- * Sin lifecycle / flujo / nodo → { enabled: false }.
- */
-async function resolverLifecycleDeSesion(sesion, usuarioId) {
-  return resolverLifecyclePorFlujo(usuarioId, sesion?.flujo_id);
 }
 
 async function obtenerDataFlujoBuilder(usuarioId, flujoId) {
