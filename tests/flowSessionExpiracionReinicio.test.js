@@ -1,6 +1,7 @@
 /**
  * Expiración y reinicio de flow_sessions.
  * No abre red, no ejecuta SQL y no cubre concurrencia entre procesos.
+ * Dos webhooks que ya leyeron la misma sesión se simulan repitiendo el PATCH.
  * Ejecutar: node tests/flowSessionExpiracionReinicio.test.js
  */
 const assert = require("assert");
@@ -34,12 +35,31 @@ const openai = require("../services/openaiAgentService");
 const ai = require("../services/aiService");
 const lector = require("../services/lectorPagoService");
 const reset = require("../services/resetFlujoLeadService");
+const { programarRemarketingCrmEnFlujo } = require("../services/remarketingCrm/remarketingCrmService");
+const {
+  cancelarRemarketingActivoPorExpiracion,
+} = require("../services/seguimientoV2/seguimientoV2Repository");
+const {
+  cancelarRemarketingPorResetbot,
+} = require("../services/seguimientoV2/seguimientoV2CancelOnResetbot");
+const {
+  cancelarRemarketingPendientePorConversion,
+  resolverCondicionPrecioRemarketing,
+} = require("../services/openaiPrecioRemarketing");
+const {
+  FAMILIA_REMARKETING,
+  FAMILIA_SEGUIMIENTO_CRM_V2,
+} = require("../services/seguimientoV2/constants");
+const { encodeTimestampFilter } = require("../services/seguimientoV2/timestamps");
 
 const USUARIO = "11111111-1111-4111-8111-111111111111";
 const USUARIO_B = "22222222-2222-4222-8222-222222222222";
 const CONN_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const CONN_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const FLUJO = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const FLUJO_B = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const FLUJO_COMPRA = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const NUMERO_RESET = "59170000099";
 const NUMERO = "59170000000";
 const NUMERO_B = "59170000001";
 const VENTANA_MS = 2 * 60 * 60 * 1000;
@@ -50,10 +70,12 @@ const pasado = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
 let passed = 0;
 let sesiones = new Map();
 let lectores = [];
+let seguimientos = [];
 let iaRows = new Map();
 let patches = [];
 let posts = [];
 let deletes = [];
+let gets = [];
 let activadores = [];
 let builderMode = "on";
 let retardarInsert = false;
@@ -157,6 +179,49 @@ function aplicarPatch(row, body) {
   return row;
 }
 
+function metaVacio(valor) {
+  return valor == null || String(valor) === "";
+}
+
+function filaSeguimientoCoincide(url, row) {
+  const texto = String(url);
+  const id = q(texto, "id");
+  if (id && id !== String(row.id)) return false;
+  const uid = q(texto, "usuario_id");
+  const conn = q(texto, "conexion_whatsapp_id");
+  const num = q(texto, "cliente_numero");
+  const flujoId = q(texto, "flujo_id");
+  const nodoId = q(texto, "nodo_id");
+  const familia = q(texto, "familia");
+  const estado = q(texto, "estado");
+  if (uid && uid !== String(row.usuario_id)) return false;
+  if (conn && conn !== String(row.conexion_whatsapp_id)) return false;
+  if (num && num !== String(row.cliente_numero)) return false;
+  if (flujoId && flujoId !== String(row.flujo_id)) return false;
+  if (nodoId && nodoId !== String(row.nodo_id)) return false;
+  if (familia && familia !== String(row.familia)) return false;
+  if (estado && estado !== String(row.estado)) return false;
+  const inn = texto.match(/estado=in\.\(([^)]+)\)/);
+  if (inn && !inn[1].split(",").includes(String(row.estado))) return false;
+  if (texto.includes("meta_message_id=not.is.null")) {
+    if (metaVacio(row.meta_message_id)) return false;
+  } else if (
+    texto.includes("meta_message_id=is.null") ||
+    texto.includes("or=(meta_message_id.is.null,meta_message_id.eq.)")
+  ) {
+    if (!metaVacio(row.meta_message_id)) return false;
+  }
+  const lte = texto.match(/(?:^|[?&])checkpoint_at=lte\.([^&]+)/);
+  if (lte) {
+    const limite = Date.parse(decodeURIComponent(lte[1]));
+    const marca = Date.parse(row.checkpoint_at);
+    if (!Number.isFinite(limite) || !Number.isFinite(marca) || marca > limite) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function filasLector(url) {
   return lectores.filter((row) => {
     const uid = q(url, "usuario_id");
@@ -179,6 +244,7 @@ function filasLector(url) {
 function instalarMock() {
   axios.get = async (url) => {
     const texto = String(url);
+    gets.push(texto);
     if (texto.includes("/flujos_builder")) {
       if (builderMode === "error") {
         const err = new Error("flujos_builder down");
@@ -201,6 +267,14 @@ function instalarMock() {
       return { data: row ? [row] : [] };
     }
     if (texto.includes("/activadores")) return { data: activadores };
+    if (texto.includes("/seguimientos_v2")) {
+      return {
+        data: seguimientos
+          .filter((row) => filaSeguimientoCoincide(texto, row))
+          .map((row) => ({ ...row })),
+      };
+    }
+    if (texto.includes("/crm_conversiones")) return { data: [] };
     return { data: [] };
   };
 
@@ -218,6 +292,11 @@ function instalarMock() {
       rows.forEach((row) => aplicarPatch(row, body));
       return { data: rows.map((row) => ({ ...row })) };
     }
+    if (texto.includes("/seguimientos_v2")) {
+      const tocadas = seguimientos.filter((row) => filaSeguimientoCoincide(texto, row));
+      tocadas.forEach((row) => aplicarPatch(row, body));
+      return { data: tocadas.map((row) => ({ ...row })) };
+    }
     return { data: [] };
   };
 
@@ -227,6 +306,20 @@ function instalarMock() {
       const clave = iaClave(body.usuario_id, body.conexion_whatsapp_id, body.cliente_numero);
       iaRows.set(clave, { ...body });
       return { data: null };
+    }
+    if (texto.includes("/seguimientos_v2")) {
+      const filas = Array.isArray(body) ? body : [body];
+      const creadas = filas.map((item) => {
+        const row = {
+          id: crypto.randomUUID(),
+          meta_message_id: null,
+          ...item,
+        };
+        seguimientos.push(row);
+        return { ...row };
+      });
+      posts.push({ url: texto, filas: creadas.map((row) => ({ ...row })) });
+      return { data: creadas };
     }
     if (texto.includes("/flow_sessions")) {
       if (retardarInsert) {
@@ -355,6 +448,7 @@ function limpiarContadores() {
   patches = [];
   posts = [];
   deletes = [];
+  gets = [];
   resetbotFlujo = 0;
   resetbotLector = 0;
   llamadasReplies = [];
@@ -377,6 +471,7 @@ function limpiarRamConocida() {
 function preparar() {
   sesiones = new Map();
   lectores = [];
+  seguimientos = [];
   iaRows = new Map();
   activadores = [];
   builderMode = "on";
@@ -893,6 +988,628 @@ async function testFechaInvalidaNoInventa() {
   ok("fecha desconocida o inválida no se convierte en una expiración inventada");
 }
 
+function filaRm(parcial) {
+  const row = {
+    id: parcial.id,
+    usuario_id: USUARIO,
+    cliente_numero: NUMERO,
+    conexion_whatsapp_id: CONN_A,
+    flujo_id: FLUJO,
+    nodo_id: "nodo_rm",
+    campana_id: "camp-vieja",
+    familia: FAMILIA_REMARKETING,
+    estado: "pendiente",
+    meta_message_id: null,
+    contenido: "oferta vieja",
+    enviado_en: null,
+    cancelado_en: null,
+    error_detalle: null,
+    checkpoint_at: "2020-01-01T00:00:00.000Z",
+    ...parcial,
+  };
+  seguimientos.push(row);
+  return row;
+}
+
+function nodoRemarketing() {
+  return {
+    id: "nodo_rm",
+    type: "remarketing_crm",
+    data: {
+      version: 1,
+      nodeType: "remarketing_crm",
+      familia: "remarketing",
+      cancelarSiResponde: true,
+      pasos: [
+        {
+          pasoId: "paso_1",
+          tipo: "texto",
+          contenido: "Oferta del ciclo nuevo",
+          delay: { valor: 1, unidad: "minutos" },
+        },
+      ],
+    },
+  };
+}
+
+async function testRemarketingNoSobreviveExpiracion() {
+  preparar();
+  const fecha = pasado();
+  const vieja = ponerSesion({ expires_at: fecha, current_node_id: "nodo_rm" });
+  const pendiente = filaRm({ id: "rm-pendiente", estado: "pendiente", meta_message_id: null });
+  const procesando = filaRm({
+    id: "rm-procesando",
+    estado: "procesando",
+    meta_message_id: null,
+    campana_id: "camp-proc",
+  });
+  const procesandoVacio = filaRm({
+    id: "rm-vacio",
+    estado: "procesando",
+    meta_message_id: "",
+    campana_id: "camp-vacio",
+  });
+  const enviado = filaRm({
+    id: "rm-enviado",
+    estado: "enviado",
+    meta_message_id: "wamid.enviado",
+    enviado_en: "2026-12-08T15:00:00.000Z",
+    campana_id: "camp-enviada",
+    contenido: "oferta confirmada",
+  });
+  const procesandoConMeta = filaRm({
+    id: "rm-meta",
+    nodo_id: "nodo_rm_meta",
+    estado: "procesando",
+    meta_message_id: "wamid.en-curso",
+    campana_id: "camp-meta",
+  });
+  const otroFlujo = filaRm({
+    id: "rm-otro-flujo",
+    flujo_id: FLUJO_B,
+    estado: "pendiente",
+    campana_id: "camp-otro-flujo",
+  });
+  const otroCliente = filaRm({
+    id: "rm-otro-cliente",
+    cliente_numero: NUMERO_B,
+    estado: "pendiente",
+    campana_id: "camp-otro-cliente",
+  });
+  const otraConexion = filaRm({
+    id: "rm-otra-conexion",
+    conexion_whatsapp_id: CONN_B,
+    estado: "pendiente",
+    campana_id: "camp-otra-conexion",
+  });
+  const seguimientoV2 = filaRm({
+    id: "sv2-pendiente",
+    familia: FAMILIA_SEGUIMIENTO_CRM_V2,
+    estado: "pendiente",
+    campana_id: "camp-v2",
+  });
+
+  const sinFlujo = await cancelarRemarketingActivoPorExpiracion({
+    usuarioId: USUARIO,
+    numero: NUMERO,
+    conexionWhatsappId: CONN_A,
+  });
+  assert.deepStrictEqual(sinFlujo, []);
+  assert.strictEqual(pendiente.estado, "pendiente");
+  assert.strictEqual(
+    patches.filter((item) => item.body.error_detalle === "expirado_sesion").length,
+    0
+  );
+
+  const ciclo = await evaluarCicloVidaSesionFlujo(clave(USUARIO, CONN_A, NUMERO));
+  assert.strictEqual(ciclo.expirada, true);
+  assert.strictEqual(reanudacionBloqueadaPorExpiracion(ciclo), true);
+  assert.strictEqual(ciclo.sesion.expires_at, fecha);
+  await limpiarEstadosTemporalesPorExpiracion({
+    ...clave(USUARIO, CONN_A, NUMERO),
+    flujoId: ciclo.sesion.flujo_id,
+    expiresAt: ciclo.sesion.expires_at,
+  });
+
+  const parchesRm = patches.filter((item) => item.body.error_detalle === "expirado_sesion");
+  assert.strictEqual(parchesRm.length, 1);
+  const url = parchesRm[0].url;
+  assert.ok(url.includes("/seguimientos_v2?"));
+  assert.ok(url.includes(`usuario_id=eq.${encodeURIComponent(USUARIO)}`));
+  assert.ok(url.includes(`cliente_numero=eq.${encodeURIComponent(NUMERO)}`));
+  assert.ok(url.includes(`conexion_whatsapp_id=eq.${encodeURIComponent(CONN_A)}`));
+  assert.ok(url.includes(`flujo_id=eq.${encodeURIComponent(FLUJO)}`));
+  assert.ok(url.includes("familia=eq.remarketing"));
+  assert.ok(url.includes("estado=in.(pendiente,procesando)"));
+  assert.ok(url.includes("or=(meta_message_id.is.null,meta_message_id.eq.)"));
+  assert.ok(url.includes(`checkpoint_at=lte.${encodeTimestampFilter(fecha)}`));
+  assert.ok(!url.includes("checkpoint_at=lt."));
+  assert.ok(!url.includes("familia=eq.seguimiento_crm_v2"));
+  assert.strictEqual(parchesRm[0].body.estado, "cancelado");
+  assert.strictEqual(parchesRm[0].body.error_detalle, "expirado_sesion");
+  assert.ok(parchesRm[0].body.cancelado_en);
+  assert.notStrictEqual(parchesRm[0].body.error_detalle, "resetbot");
+  assert.notStrictEqual(parchesRm[0].body.error_detalle, "conversion_registrada");
+
+  assert.strictEqual(pendiente.estado, "cancelado");
+  assert.strictEqual(pendiente.error_detalle, "expirado_sesion");
+  assert.ok(pendiente.cancelado_en);
+  assert.strictEqual(procesando.estado, "cancelado");
+  assert.strictEqual(procesando.error_detalle, "expirado_sesion");
+  assert.strictEqual(procesandoVacio.estado, "cancelado");
+  assert.strictEqual(procesandoVacio.error_detalle, "expirado_sesion");
+  assert.ok(seguimientos.find((row) => row.id === "rm-pendiente"));
+  assert.ok(seguimientos.find((row) => row.id === "rm-procesando"));
+  assert.strictEqual(deletes.filter((item) => item.includes("/seguimientos_v2")).length, 0);
+  ok("1-3. el Remarketing pendiente o en proceso del flujo expirado se cancela y la fila queda");
+
+  assert.strictEqual(otroFlujo.estado, "pendiente");
+  assert.strictEqual(otroFlujo.error_detalle, null);
+  ok("4. otro flujo del mismo lead permanece intacto");
+
+  assert.strictEqual(otroCliente.estado, "pendiente");
+  assert.strictEqual(otroCliente.error_detalle, null);
+  ok("5. otro cliente permanece intacto");
+
+  assert.strictEqual(otraConexion.estado, "pendiente");
+  assert.strictEqual(otraConexion.error_detalle, null);
+  ok("6. otra conexión permanece intacta");
+
+  assert.strictEqual(seguimientoV2.estado, "pendiente");
+  assert.strictEqual(seguimientoV2.familia, FAMILIA_SEGUIMIENTO_CRM_V2);
+  assert.strictEqual(seguimientoV2.error_detalle, null);
+  ok("7. Seguimiento V2 permanece intacto");
+
+  assert.strictEqual(enviado.estado, "enviado");
+  assert.strictEqual(enviado.meta_message_id, "wamid.enviado");
+  assert.strictEqual(enviado.enviado_en, "2026-12-08T15:00:00.000Z");
+  assert.strictEqual(enviado.error_detalle, null);
+  assert.strictEqual(procesandoConMeta.estado, "procesando");
+  assert.strictEqual(procesandoConMeta.meta_message_id, "wamid.en-curso");
+  ok("8. un envío con meta_message_id no se cancela");
+
+  const decision = await resolverCondicionPrecioRemarketing({
+    precio: "70 Bs.",
+    usuarioId: USUARIO,
+    numero: NUMERO,
+    conexionWhatsappId: CONN_A,
+    flujoId: FLUJO,
+  });
+  assert.strictEqual(decision.aplica, true);
+  assert.strictEqual(decision.motivo, "oferta_vigente");
+  assert.strictEqual(decision.envio.id, "rm-enviado");
+  const lecturasPrecio = gets.filter(
+    (item) => item.includes("/seguimientos_v2") && item.includes("estado=eq.enviado")
+  );
+  assert.strictEqual(lecturasPrecio.length, 1);
+  assert.ok(lecturasPrecio[0].includes("familia=eq.remarketing"));
+  assert.ok(lecturasPrecio[0].includes("meta_message_id=not.is.null"));
+  assert.ok(lecturasPrecio[0].includes(`flujo_id=eq.${encodeURIComponent(FLUJO)}`));
+  assert.ok(lecturasPrecio[0].includes(`usuario_id=eq.${encodeURIComponent(USUARIO)}`));
+  assert.ok(lecturasPrecio[0].includes(`cliente_numero=eq.${encodeURIComponent(NUMERO)}`));
+  assert.ok(lecturasPrecio[0].includes(`conexion_whatsapp_id=eq.${encodeURIComponent(CONN_A)}`));
+  ok("9. Precio Remarketing sigue leyendo el último envío confirmado");
+
+  assert.strictEqual(sesiones.get(vieja.id).expires_at, fecha);
+  assert.strictEqual(sesiones.get(vieja.id).status, "expired");
+  assertNoBorraExpires(fecha);
+  ok("14. expires_at no se modifica durante la limpieza");
+
+  const nueva = ponerSesion({
+    id: crypto.randomUUID(),
+    status: "active",
+    current_node_id: "nodo_inicio",
+    started_at: new Date().toISOString(),
+    expires_at: futuro(),
+  });
+  const programado = await programarRemarketingCrmEnFlujo({
+    numero: NUMERO,
+    usuarioId: USUARIO,
+    flujoId: FLUJO,
+    nodoId: "nodo_rm",
+    nodo: nodoRemarketing(),
+    conexionWhatsappId: CONN_A,
+    flowSessionId: nueva.id,
+  });
+  assert.ok(programado.programados > 0);
+  assert.ok(programado.campanaId);
+  assert.notStrictEqual(programado.campanaId, "camp-vieja");
+  assert.notStrictEqual(programado.omitido, true);
+  const creada = seguimientos.find((row) => row.campana_id === programado.campanaId);
+  assert.ok(creada);
+  assert.strictEqual(creada.estado, "pendiente");
+  assert.strictEqual(creada.familia, FAMILIA_REMARKETING);
+  assert.strictEqual(creada.flujo_id, FLUJO);
+  assert.strictEqual(pendiente.estado, "cancelado");
+  ok("12. el ciclo nuevo programa una campaña distinta");
+
+  const parchesAntes = patches.length;
+  const cicloNuevo = await evaluarCicloVidaSesionFlujo(clave(USUARIO, CONN_A, NUMERO));
+  assert.strictEqual(cicloNuevo.expirada, false);
+  assert.strictEqual(cicloNuevo.puedeContinuar, true);
+  assert.strictEqual(cicloNuevo.sesion.id, nueva.id);
+  assert.strictEqual(patches.length, parchesAntes);
+  assert.strictEqual(creada.estado, "pendiente");
+  assert.strictEqual(creada.error_detalle == null || creada.error_detalle === "", true);
+  ok("13. el siguiente mensaje del ciclo nuevo no cancela la campaña recién creada");
+
+  const marcaReset = filaRm({
+    id: "rm-resetbot",
+    cliente_numero: NUMERO_RESET,
+    estado: "pendiente",
+    meta_message_id: null,
+    campana_id: "camp-reset",
+  });
+  const resetResultado = await cancelarRemarketingPorResetbot({
+    usuarioId: USUARIO,
+    numero: NUMERO_RESET,
+    conexionWhatsappId: CONN_A,
+  });
+  assert.strictEqual(resetResultado.cancelados, 1);
+  assert.strictEqual(marcaReset.estado, "cancelado");
+  assert.strictEqual(marcaReset.error_detalle, "resetbot");
+  const parcheReset = patches.filter((item) => item.body.error_detalle === "resetbot").pop();
+  assert.ok(parcheReset.url.includes("familia=eq.remarketing"));
+  assert.ok(parcheReset.url.includes("meta_message_id=is.null"));
+  assert.ok(parcheReset.url.includes(`cliente_numero=eq.${encodeURIComponent(NUMERO_RESET)}`));
+  assert.ok(!parcheReset.url.includes("flujo_id=eq."));
+  assert.strictEqual(pendiente.error_detalle, "expirado_sesion");
+  assert.strictEqual(otroFlujo.estado, "pendiente");
+  ok("10. RESETBOT conserva su motivo y no usa el corte de la expiración");
+
+  const marcaCompra = filaRm({
+    id: "rm-compra",
+    flujo_id: FLUJO_COMPRA,
+    estado: "pendiente",
+    meta_message_id: null,
+    campana_id: "camp-compra",
+  });
+  const compra = await cancelarRemarketingPendientePorConversion({
+    usuarioId: USUARIO,
+    clienteNumero: NUMERO,
+    conexionWhatsappId: CONN_A,
+    flujoId: FLUJO_COMPRA,
+  });
+  assert.strictEqual(compra.cancelados, 1);
+  assert.strictEqual(marcaCompra.estado, "cancelado");
+  assert.strictEqual(marcaCompra.error_detalle, "conversion_registrada");
+  const parcheCompra = patches.filter((item) => item.body.error_detalle === "conversion_registrada").pop();
+  assert.ok(parcheCompra.url.includes(`flujo_id=eq.${encodeURIComponent(FLUJO_COMPRA)}`));
+  assert.ok(parcheCompra.url.includes("familia=eq.remarketing"));
+  assert.ok(parcheCompra.url.includes("estado=in.(pendiente,procesando)"));
+  assert.strictEqual(enviado.estado, "enviado");
+  assert.strictEqual(creada.estado, "pendiente");
+  assert.strictEqual(seguimientoV2.estado, "pendiente");
+  ok("11. una compra conserva su motivo y no reescribe el envío confirmado");
+
+  const sesionReset = ponerSesion({
+    id: crypto.randomUUID(),
+    cliente_numero: NUMERO_RESET,
+    status: "cancelled",
+    current_node_id: "resetbot",
+    flujo_id: null,
+    started_at: "2026-12-08T18:00:00.000Z",
+    expires_at: fecha,
+  });
+  const cicloReset = await evaluarCicloVidaSesionFlujo(clave(USUARIO, CONN_A, NUMERO_RESET));
+  assert.strictEqual(cicloReset.expirada, false);
+  assert.strictEqual(reanudacionBloqueadaPorExpiracion(cicloReset), false);
+  assert.strictEqual(sesionReset.status, "cancelled");
+  ok("la sesión cancelled de RESETBOT no entra en la limpieza de expiración");
+}
+
+function parchesRemarketingExpirados() {
+  return patches.filter((item) => item.body.error_detalle === "expirado_sesion");
+}
+
+function assertFiltroExpiracion(url, expiresAt) {
+  assert.ok(url.includes("/seguimientos_v2?"));
+  assert.ok(url.includes(`usuario_id=eq.${encodeURIComponent(USUARIO)}`));
+  assert.ok(url.includes(`cliente_numero=eq.${encodeURIComponent(NUMERO)}`));
+  assert.ok(url.includes(`conexion_whatsapp_id=eq.${encodeURIComponent(CONN_A)}`));
+  assert.ok(url.includes(`flujo_id=eq.${encodeURIComponent(FLUJO)}`));
+  assert.ok(url.includes("familia=eq.remarketing"));
+  assert.ok(url.includes("estado=in.(pendiente,procesando)"));
+  assert.ok(url.includes("or=(meta_message_id.is.null,meta_message_id.eq.)"));
+  assert.ok(url.includes(`checkpoint_at=lte.${encodeTimestampFilter(expiresAt)}`));
+  assert.ok(!url.includes("checkpoint_at=lt."));
+  assert.ok(!url.includes("familia=eq.seguimiento_crm_v2"));
+  assert.ok(!url.includes("started_at="));
+}
+
+function assertMargenEnProgramacionRemarketing() {
+  const rmSrc = fs.readFileSync(
+    path.join(__dirname, "..", "services", "remarketingCrm", "remarketingCrmService.js"),
+    "utf8"
+  );
+  const helperInicio = rmSrc.indexOf("function checkpointAlProgramar");
+  const helperFin = rmSrc.indexOf("function mismaClaveSesion", helperInicio);
+  assert.ok(helperInicio > 0 && helperFin > helperInicio);
+  assert.ok(rmSrc.slice(helperInicio, helperFin).includes("Date.now() + 2000"));
+
+  const fn = rmSrc.slice(rmSrc.indexOf("async function programarRemarketingCrmEnFlujo"));
+  const marcaCheckpoint = fn.indexOf("const checkpointAt = checkpointAlProgramar()");
+  const marcaPush = fn.indexOf("rows.push({");
+  const marcaInsert = fn.indexOf("await insertar(rows)");
+  assert.ok(marcaCheckpoint > 0 && marcaPush > marcaCheckpoint && marcaInsert > marcaPush);
+  const filasInsert = fn.slice(marcaPush, marcaInsert);
+  assert.strictEqual(filasInsert.split("rows.push({").length - 1, 1);
+  assert.ok(filasInsert.includes("checkpoint_at: checkpointAt"));
+
+  const flujoSrc = fs.readFileSync(
+    path.join(__dirname, "..", "services", "flowService.js"),
+    "utf8"
+  );
+  const ramaInicio = flujoSrc.indexOf('if (tipoEjecucion === "remarketing_crm")');
+  const ramaFin = flujoSrc.indexOf('if (tipoEjecucion === "seguimiento_crm_v2")', ramaInicio);
+  const rama = flujoSrc.slice(ramaInicio, ramaFin);
+  assert.ok(rama.includes("await programarRemarketingCrmEnFlujo({"));
+  assert.strictEqual(rama.split("programarRemarketingCrmEnFlujo(").length - 1, 1);
+}
+
+async function testCarreraWebhooksExpiracionRemarketing() {
+  preparar();
+  const fecha = pasado();
+  const startedAt = new Date(Date.parse(fecha) - 60 * 60 * 1000).toISOString();
+  const anteriorAt = new Date(Date.parse(fecha) - 1000).toISOString();
+  const posteriorAt = new Date(Date.parse(fecha) + 2000).toISOString();
+  ponerSesion({
+    expires_at: fecha,
+    started_at: startedAt,
+    current_node_id: "nodo_rm",
+  });
+
+  const anterior = filaRm({
+    id: "rm-anterior",
+    checkpoint_at: anteriorAt,
+    campana_id: "camp-anterior",
+  });
+  const limite = filaRm({
+    id: "rm-limite",
+    checkpoint_at: fecha,
+    campana_id: "camp-limite",
+  });
+  const posterior = filaRm({
+    id: "rm-posterior",
+    nodo_id: "nodo_rm_carrera",
+    checkpoint_at: posteriorAt,
+    campana_id: "camp-posterior",
+  });
+  const otroFlujo = filaRm({
+    id: "rm-carrera-flujo",
+    flujo_id: FLUJO_B,
+    checkpoint_at: anteriorAt,
+    campana_id: "camp-carrera-flujo",
+  });
+  const otroCliente = filaRm({
+    id: "rm-carrera-cliente",
+    cliente_numero: NUMERO_B,
+    checkpoint_at: anteriorAt,
+    campana_id: "camp-carrera-cliente",
+  });
+  const otraConexion = filaRm({
+    id: "rm-carrera-conexion",
+    conexion_whatsapp_id: CONN_B,
+    checkpoint_at: anteriorAt,
+    campana_id: "camp-carrera-conexion",
+  });
+  const seguimientoV2 = filaRm({
+    id: "sv2-carrera",
+    familia: FAMILIA_SEGUIMIENTO_CRM_V2,
+    checkpoint_at: anteriorAt,
+    campana_id: "camp-carrera-v2",
+  });
+  const enviado = filaRm({
+    id: "rm-carrera-enviado",
+    estado: "enviado",
+    meta_message_id: "wamid.carrera",
+    enviado_en: "2026-12-08T15:00:00.000Z",
+    checkpoint_at: anteriorAt,
+    campana_id: "camp-carrera-enviado",
+  });
+
+  const parchesAntes = patches.length;
+  const sinParametro = await cancelarRemarketingActivoPorExpiracion({
+    usuarioId: USUARIO,
+    numero: NUMERO,
+    conexionWhatsappId: CONN_A,
+    flujoId: FLUJO,
+  });
+  assert.deepStrictEqual(sinParametro, []);
+  for (const expiresAt of [
+    null,
+    "",
+    "   ",
+    "no-es-fecha",
+    "2026-12-08",
+    "2026-12-08T12:00:00",
+    "December 8, 2026",
+    new Date(fecha),
+  ]) {
+    const resultado = await cancelarRemarketingActivoPorExpiracion({
+      usuarioId: USUARIO,
+      numero: NUMERO,
+      conexionWhatsappId: CONN_A,
+      flujoId: FLUJO,
+      expiresAt,
+    });
+    assert.deepStrictEqual(resultado, []);
+  }
+  assert.strictEqual(patches.length, parchesAntes);
+  await limpiarEstadosTemporalesPorExpiracion({
+    ...clave(USUARIO, CONN_A, NUMERO),
+    flujoId: FLUJO,
+    expiresAt: "no-es-fecha",
+  });
+  await limpiarEstadosTemporalesPorExpiracion({
+    ...clave(USUARIO, CONN_A, NUMERO),
+    flujoId: FLUJO,
+  });
+  assert.strictEqual(parchesRemarketingExpirados().length, 0);
+  assert.strictEqual(anterior.estado, "pendiente");
+  assert.strictEqual(posterior.estado, "pendiente");
+  ok("7. sin expires_at válido no se ejecuta PATCH");
+
+  const ciclo = await evaluarCicloVidaSesionFlujo(clave(USUARIO, CONN_A, NUMERO));
+  assert.strictEqual(ciclo.expirada, true);
+  assert.strictEqual(ciclo.sesion.expires_at, fecha);
+  const limpieza = {
+    ...clave(USUARIO, CONN_A, NUMERO),
+    flujoId: ciclo.sesion.flujo_id,
+    expiresAt: ciclo.sesion.expires_at,
+  };
+  assert.strictEqual(limpieza.expiresAt, fecha);
+  assert.notStrictEqual(limpieza.expiresAt, startedAt);
+
+  await limpiarEstadosTemporalesPorExpiracion(limpieza);
+
+  assert.strictEqual(anterior.estado, "cancelado");
+  assert.strictEqual(anterior.error_detalle, "expirado_sesion");
+  assert.ok(anterior.cancelado_en);
+  assert.strictEqual(limite.estado, "cancelado");
+  assert.strictEqual(limite.error_detalle, "expirado_sesion");
+  assert.strictEqual(posterior.estado, "pendiente");
+  assert.strictEqual(posterior.error_detalle, null);
+  assert.strictEqual(posterior.checkpoint_at, posteriorAt);
+  let parchesRm = parchesRemarketingExpirados();
+  assert.strictEqual(parchesRm.length, 1);
+  assertFiltroExpiracion(parchesRm[0].url, fecha);
+  assert.strictEqual(parchesRm[0].body.estado, "cancelado");
+  assert.strictEqual(parchesRm[0].body.error_detalle, "expirado_sesion");
+  ok("1. campaña anterior con checkpoint_at anterior a expires_at se cancela");
+  ok("2. campaña nueva con checkpoint_at posterior a expires_at no se cancela");
+
+  assert.strictEqual(otroFlujo.estado, "pendiente");
+  assert.strictEqual(otroFlujo.error_detalle, null);
+  assert.strictEqual(otroCliente.estado, "pendiente");
+  assert.strictEqual(otroCliente.error_detalle, null);
+  assert.strictEqual(otraConexion.estado, "pendiente");
+  assert.strictEqual(otraConexion.error_detalle, null);
+  ok("4. otra conexión, otro cliente y otro flujo permanecen intactos");
+
+  assert.strictEqual(seguimientoV2.estado, "pendiente");
+  assert.strictEqual(seguimientoV2.familia, FAMILIA_SEGUIMIENTO_CRM_V2);
+  assert.strictEqual(seguimientoV2.error_detalle, null);
+  ok("5. Seguimiento V2 permanece intacto");
+
+  assert.strictEqual(enviado.estado, "enviado");
+  assert.strictEqual(enviado.meta_message_id, "wamid.carrera");
+  assert.strictEqual(enviado.enviado_en, "2026-12-08T15:00:00.000Z");
+  assert.strictEqual(enviado.error_detalle, null);
+  ok("6. Remarketing enviado con meta_message_id permanece intacto");
+
+  const nueva = ponerSesion({
+    id: crypto.randomUUID(),
+    status: "active",
+    current_node_id: "nodo_inicio",
+    started_at: new Date().toISOString(),
+    expires_at: futuro(),
+  });
+  const antesProgramar = Date.now();
+  const programado = await programarRemarketingCrmEnFlujo({
+    numero: NUMERO,
+    usuarioId: USUARIO,
+    flujoId: FLUJO,
+    nodoId: "nodo_rm",
+    nodo: nodoRemarketing(),
+    conexionWhatsappId: CONN_A,
+    flowSessionId: nueva.id,
+  });
+  const despuesProgramar = Date.now();
+  assert.ok(programado.programados > 0);
+  assert.ok(programado.campanaId);
+  assert.notStrictEqual(programado.campanaId, "camp-anterior");
+  assert.notStrictEqual(programado.omitido, true);
+  const creada = seguimientos.find((row) => row.campana_id === programado.campanaId);
+  assert.ok(creada);
+  assert.strictEqual(creada.estado, "pendiente");
+  assert.strictEqual(creada.familia, FAMILIA_REMARKETING);
+  assert.strictEqual(creada.flujo_id, FLUJO);
+  const marcaNueva = Date.parse(creada.checkpoint_at);
+  assert.ok(marcaNueva >= antesProgramar + 2000);
+  assert.ok(marcaNueva <= despuesProgramar + 2000);
+  assert.ok(marcaNueva > Date.parse(fecha));
+  assertMargenEnProgramacionRemarketing();
+  ok("10. el nuevo ciclo programa su propia campaña con checkpoint posterior");
+
+  const segundo = await cancelarRemarketingActivoPorExpiracion({
+    usuarioId: USUARIO,
+    numero: NUMERO,
+    conexionWhatsappId: CONN_A,
+    flujoId: limpieza.flujoId,
+    expiresAt: limpieza.expiresAt,
+  });
+  assert.ok(!segundo.some((row) => row.id === posterior.id || row.id === creada.id));
+  assert.strictEqual(posterior.estado, "pendiente");
+  assert.strictEqual(posterior.error_detalle, null);
+  assert.strictEqual(creada.estado, "pendiente");
+  assert.strictEqual(creada.error_detalle == null || creada.error_detalle === "", true);
+  assert.strictEqual(anterior.estado, "cancelado");
+  assert.strictEqual(anterior.error_detalle, "expirado_sesion");
+  parchesRm = parchesRemarketingExpirados();
+  assert.strictEqual(parchesRm.length, 2);
+  assertFiltroExpiracion(parchesRm[1].url, fecha);
+  assert.strictEqual(parchesRm[0].url.includes(encodeTimestampFilter(fecha)), true);
+  assert.strictEqual(parchesRm[1].url.includes(encodeTimestampFilter(fecha)), true);
+  assert.ok(!parchesRm[1].url.includes(encodeTimestampFilter(startedAt)));
+  ok("3. el segundo webhook con el mismo expires_at no cancela la campaña nueva");
+
+  const marcaReset = filaRm({
+    id: "rm-carrera-reset",
+    cliente_numero: NUMERO_RESET,
+    estado: "pendiente",
+    meta_message_id: null,
+    checkpoint_at: posteriorAt,
+    campana_id: "camp-carrera-reset",
+  });
+  const resetResultado = await cancelarRemarketingPorResetbot({
+    usuarioId: USUARIO,
+    numero: NUMERO_RESET,
+    conexionWhatsappId: CONN_A,
+  });
+  assert.strictEqual(resetResultado.cancelados, 1);
+  assert.strictEqual(marcaReset.estado, "cancelado");
+  assert.strictEqual(marcaReset.error_detalle, "resetbot");
+  const parcheReset = patches.filter((item) => item.body.error_detalle === "resetbot").pop();
+  assert.ok(parcheReset.url.includes("familia=eq.remarketing"));
+  assert.ok(parcheReset.url.includes("meta_message_id=is.null"));
+  assert.ok(!parcheReset.url.includes("flujo_id=eq."));
+  assert.ok(!parcheReset.url.includes("checkpoint_at=lte."));
+  assert.strictEqual(creada.estado, "pendiente");
+  assert.strictEqual(posterior.estado, "pendiente");
+  assert.strictEqual(seguimientoV2.estado, "pendiente");
+  ok("8. RESETBOT conserva su comportamiento");
+
+  const marcaCompra = filaRm({
+    id: "rm-carrera-compra",
+    flujo_id: FLUJO_COMPRA,
+    estado: "pendiente",
+    meta_message_id: null,
+    checkpoint_at: posteriorAt,
+    campana_id: "camp-carrera-compra",
+  });
+  const compra = await cancelarRemarketingPendientePorConversion({
+    usuarioId: USUARIO,
+    clienteNumero: NUMERO,
+    conexionWhatsappId: CONN_A,
+    flujoId: FLUJO_COMPRA,
+  });
+  assert.strictEqual(compra.cancelados, 1);
+  assert.strictEqual(marcaCompra.estado, "cancelado");
+  assert.strictEqual(marcaCompra.error_detalle, "conversion_registrada");
+  const parcheCompra = patches.filter((item) => item.body.error_detalle === "conversion_registrada").pop();
+  assert.ok(parcheCompra.url.includes(`flujo_id=eq.${encodeURIComponent(FLUJO_COMPRA)}`));
+  assert.ok(parcheCompra.url.includes("familia=eq.remarketing"));
+  assert.ok(parcheCompra.url.includes("estado=in.(pendiente,procesando)"));
+  assert.ok(!parcheCompra.url.includes("checkpoint_at=lte."));
+  assert.strictEqual(enviado.estado, "enviado");
+  assert.strictEqual(creada.estado, "pendiente");
+  assert.strictEqual(posterior.estado, "pendiente");
+  assert.strictEqual(seguimientoV2.estado, "pendiente");
+  assert.strictEqual(deletes.filter((item) => item.includes("/seguimientos_v2")).length, 0);
+  ok("9. una compra conserva su comportamiento");
+}
+
 function testCableadoRuntime() {
   const src = fs.readFileSync(
     path.join(__dirname, "..", "services", "flowService.js"),
@@ -908,6 +1625,16 @@ function testCableadoRuntime() {
   const activador = src.indexOf("buscarYEjecutarActivador(", leerIa);
   assert.ok(gate > proc && leerIa > gate && activador > leerIa);
   assert.ok(guardaLectura.includes("!bloquearReanudacionPorExpiracion"));
+  const inicioLlamada = src.indexOf("await limpiarEstadosTemporalesPorExpiracion({", proc);
+  const llamadaLimpieza = src.slice(inicioLlamada, src.indexOf("});", inicioLlamada));
+  assert.ok(llamadaLimpieza.includes("flujoId: ciclo.sesion?.flujo_id || null"));
+  assert.ok(llamadaLimpieza.includes("expiresAt: ciclo.sesion?.expires_at"));
+  assert.ok(!llamadaLimpieza.includes("Date.now"));
+  assert.ok(!llamadaLimpieza.includes("started_at"));
+  assert.ok(
+    src.indexOf("await limpiarEstadosTemporalesPorExpiracion({", proc) <
+      src.indexOf("buscarYEjecutarActivador(", proc)
+  );
 
   const limpieza = src.slice(
     src.indexOf("async function limpiarEstadosTemporalesPorExpiracion"),
@@ -916,6 +1643,16 @@ function testCableadoRuntime() {
   assert.ok(!limpieza.includes("resetearFlujoLead"));
   assert.ok(!limpieza.includes("cancelarEsperaLectorPagoPorResetbot"));
   assert.ok(limpieza.includes("cancelarEsperaLectorPagoPorExpiracion"));
+  assert.ok(limpieza.includes("cancelarRemarketingActivoPorExpiracion"));
+  const llamadaCancel = limpieza.slice(
+    limpieza.indexOf("cancelarRemarketingActivoPorExpiracion({"),
+    limpieza.indexOf("});", limpieza.indexOf("cancelarRemarketingActivoPorExpiracion({"))
+  );
+  assert.ok(llamadaCancel.includes("expiresAt"));
+  assert.ok(!limpieza.includes("Date.now"));
+  assert.ok(!limpieza.includes("started_at"));
+  assert.ok(!limpieza.includes("cancelarRemarketingPorResetbot"));
+  assert.ok(!limpieza.includes("cancelarRemarketingPendientePorConversion"));
   assert.ok(limpieza.includes("limpiarIAPaymentReaderStatus"));
   assert.ok(limpieza.includes("limpiarPaymentReaderStatus"));
   assert.ok(limpieza.includes("limpiarLastReplies"));
@@ -952,6 +1689,8 @@ async function main() {
   await testConcurrenciaMismoProceso();
   await testRenovacionDeslizante();
   await testFechaInvalidaNoInventa();
+  await testRemarketingNoSobreviveExpiracion();
+  await testCarreraWebhooksExpiracionRemarketing();
   testCableadoRuntime();
   console.log(passed + " pruebas ok");
 }

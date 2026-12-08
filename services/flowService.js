@@ -2128,14 +2128,18 @@ function reanudacionBloqueadaPorExpiracion(ciclo) {
 
 /**
  * Limpieza propia de una expiración real.
- * Solo estado temporal de esta entrada: usuario + conexión + número.
+ * Estado temporal de esta entrada: usuario + conexión + número.
+ * El Remarketing activo se cancela solo con el flujo_id y el expires_at
+ * ya guardados en la sesión expirada. Ese instante limita checkpoint_at.
  * No llama a RESETBOT y no borra mensajes, compras, conversiones,
- * etiquetas, historial ni seguimientos.
+ * etiquetas, historial ni filas de seguimiento.
  */
 async function limpiarEstadosTemporalesPorExpiracion({
   usuarioId,
   conexionWhatsappId,
   clienteNumero,
+  flujoId = null,
+  expiresAt = null,
 } = {}) {
   if (!usuarioId || !conexionWhatsappId || !clienteNumero) return;
 
@@ -2143,6 +2147,7 @@ async function limpiarEstadosTemporalesPorExpiracion({
   const openai = require("./openaiAgentService");
   const ai = require("./aiService");
   const lector = require("./lectorPagoService");
+  const seguimientoRepo = require("./seguimientoV2/seguimientoV2Repository");
 
   await ia.cerrarSesionOpenAICompleta(
     usuarioId,
@@ -2157,6 +2162,13 @@ async function limpiarEstadosTemporalesPorExpiracion({
     usuarioId,
     conexionWhatsappId,
     clienteNumero,
+  });
+  await seguimientoRepo.cancelarRemarketingActivoPorExpiracion({
+    usuarioId,
+    numero: clienteNumero,
+    conexionWhatsappId,
+    flujoId,
+    expiresAt,
   });
 }
 
@@ -2275,6 +2287,8 @@ async function procesarMensajeEntrante(
             usuarioId,
             conexionWhatsappId: conexionWhatsappIdEntrante,
             clienteNumero: numero,
+            flujoId: ciclo.sesion?.flujo_id || null,
+            expiresAt: ciclo.sesion?.expires_at,
           });
         } catch (errLimpieza) {
           console.log(

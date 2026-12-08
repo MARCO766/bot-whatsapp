@@ -467,6 +467,107 @@ async function cancelarRemarketingPorIds({
   );
 }
 
+function metaMessageIdVacio(valor) {
+  return valor == null || String(valor) === "";
+}
+
+/**
+ * expires_at persistido, en ISO con zona horaria.
+ * Una fecha ausente o inválida no se sustituye por ahora.
+ */
+function expiresAtIsoValido(valor) {
+  if (typeof valor !== "string") return null;
+  const texto = valor.trim();
+  if (
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      texto
+    )
+  ) {
+    return null;
+  }
+  const date = new Date(texto);
+  if (Number.isNaN(date.getTime())) return null;
+  return date;
+}
+
+function checkpointEnOAntesDe(checkpointAt, corteMs) {
+  const marca = Date.parse(checkpointAt);
+  return Number.isFinite(marca) && marca <= corteMs;
+}
+
+/**
+ * Cancela el Remarketing pendiente o en proceso de un solo flujo cuando
+ * la flow_session de ese flujo expiró. No es RESETBOT y no es una compra.
+ * Exige usuario, cliente, conexión, flujo y el expires_at de esa sesión.
+ * checkpoint_at=lte.{expires_at} deja fuera la campaña del ciclo nuevo.
+ * No borra filas, no toca Seguimiento V2 ni envíos que Meta ya aceptó.
+ */
+async function cancelarRemarketingActivoPorExpiracion({
+  usuarioId,
+  numero,
+  conexionWhatsappId,
+  flujoId,
+  expiresAt,
+} = {}) {
+  const conexion = normalizarConexionId(conexionWhatsappId);
+  const cliente = numero != null ? String(numero).trim() : "";
+  const usuario = usuarioId != null ? String(usuarioId).trim() : "";
+  const flujo = flujoId != null ? String(flujoId).trim() : "";
+  const corte = expiresAtIsoValido(expiresAt);
+
+  if (!usuario || !cliente || !conexion || !flujo || !corte) {
+    return [];
+  }
+
+  const ahora = nowUtc();
+  const corteEncoded = encodeTimestampFilter(corte);
+  const estados = ESTADOS_ACTIVOS_V2.join(",");
+  const response = await axios.patch(
+    `${SUPABASE_URL}/rest/v1/${TABLA}?` +
+      `${filtrosClaveTriple({
+        usuarioId: usuario,
+        numero: cliente,
+        conexionWhatsappId: conexion,
+      })}` +
+      `&flujo_id=eq.${encodeURIComponent(flujo)}` +
+      `&familia=eq.${encodeURIComponent(FAMILIA_REMARKETING)}` +
+      `&estado=in.(${estados})` +
+      "&or=(meta_message_id.is.null,meta_message_id.eq.)" +
+      `&checkpoint_at=lte.${corteEncoded}`,
+    {
+      estado: ESTADOS_SEGUIMIENTO_V2.CANCELADO,
+      cancelado_en: ahora,
+      updated_at: ahora,
+      error_detalle: "expirado_sesion",
+    },
+    { headers: headers({ Prefer: "return=representation" }) }
+  );
+
+  const filas = (response.data || []).filter(
+    (row) =>
+      String(row.familia || "") === FAMILIA_REMARKETING &&
+      String(row.usuario_id || "") === usuario &&
+      String(row.cliente_numero || "") === cliente &&
+      normalizarConexionId(row.conexion_whatsapp_id) === conexion &&
+      String(row.flujo_id || "").trim() === flujo &&
+      metaMessageIdVacio(row.meta_message_id) &&
+      checkpointEnOAntesDe(row.checkpoint_at, corte.getTime()) &&
+      String(row.estado || "") === ESTADOS_SEGUIMIENTO_V2.CANCELADO &&
+      String(row.error_detalle || "") === "expirado_sesion"
+  );
+
+  console.log("[RM_CRM_EXPIRACION]", {
+    usuario_id: usuario,
+    cliente_numero: cliente,
+    conexion_whatsapp_id: conexion,
+    flujo_id: flujo,
+    expires_at: corte.toISOString(),
+    cancelados: filas.length,
+  });
+
+  return filas;
+}
+
 module.exports = {
   insertarPasos,
   obtenerPendientesVencidos,
@@ -482,6 +583,7 @@ module.exports = {
   obtenerCampanaActiva,
   cancelarRemarketingActivoPorClave,
   cancelarRemarketingPorIds,
+  cancelarRemarketingActivoPorExpiracion,
   normalizarConexionId,
   filtrosClaveTriple,
   familiaDeConsulta,
