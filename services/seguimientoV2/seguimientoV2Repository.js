@@ -412,6 +412,61 @@ async function cancelarRemarketingActivoPorClave({
   );
 }
 
+/**
+ * Cancela solo los ids de Remarketing recién insertados de esta clave.
+ * No toca otras familias ni filas que ya no están pendientes o en proceso.
+ */
+async function cancelarRemarketingPorIds({
+  ids,
+  usuarioId,
+  numero,
+  conexionWhatsappId,
+  motivo = "resetbot",
+} = {}) {
+  const idsValidos = (ids || [])
+    .map((id) => (id != null ? String(id).trim() : ""))
+    .filter(Boolean);
+  const conexion = normalizarConexionId(conexionWhatsappId);
+  const cliente = numero != null ? String(numero).trim() : "";
+  const usuario = usuarioId != null ? String(usuarioId).trim() : "";
+
+  if (!idsValidos.length || !usuario || !cliente || !conexion) {
+    return [];
+  }
+
+  const ahora = nowUtc();
+  const estados = ESTADOS_ACTIVOS_V2.join(",");
+  const idFilter = idsValidos.map((id) => encodeURIComponent(id)).join(",");
+  const pedidos = new Set(idsValidos);
+  const response = await axios.patch(
+    `${SUPABASE_URL}/rest/v1/${TABLA}?id=in.(${idFilter})` +
+      `&${filtrosClaveTriple({
+        usuarioId: usuario,
+        numero: cliente,
+        conexionWhatsappId: conexion,
+      })}` +
+      `&familia=eq.${encodeURIComponent(FAMILIA_REMARKETING)}` +
+      `&estado=in.(${estados})` +
+      "&meta_message_id=is.null",
+    {
+      estado: ESTADOS_SEGUIMIENTO_V2.CANCELADO,
+      cancelado_en: ahora,
+      updated_at: ahora,
+      error_detalle: motivo || "resetbot",
+    },
+    { headers: headers({ Prefer: "return=representation" }) }
+  );
+
+  return (response.data || []).filter(
+    (row) =>
+      pedidos.has(String(row.id)) &&
+      String(row.familia || "") === FAMILIA_REMARKETING &&
+      String(row.usuario_id || "") === usuario &&
+      String(row.cliente_numero || "") === cliente &&
+      normalizarConexionId(row.conexion_whatsapp_id) === conexion
+  );
+}
+
 module.exports = {
   insertarPasos,
   obtenerPendientesVencidos,
@@ -426,6 +481,7 @@ module.exports = {
   insertarLog,
   obtenerCampanaActiva,
   cancelarRemarketingActivoPorClave,
+  cancelarRemarketingPorIds,
   normalizarConexionId,
   filtrosClaveTriple,
   familiaDeConsulta,

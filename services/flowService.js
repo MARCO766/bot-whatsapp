@@ -1258,6 +1258,7 @@ async function ejecutarFlujo(
           nodoId,
           nodo,
           conexionWhatsappId: conexionParaRemarketing,
+          flowSessionId,
         });
       } catch (err) {
         console.error(
@@ -1929,7 +1930,30 @@ async function ejecutarFlujo(
     }
   }
 
+  let flowSessionId = null;
+
+  async function capturarSesionActivaDeEstaLinea() {
+    const conexion =
+      flowContext.conexionWhatsappId ?? conexionLineaEntrante ?? null;
+    if (!usuarioId || !numero || !conexion) return null;
+    try {
+      const sesion = await obtenerSesionActiva({
+        usuarioId,
+        conexionWhatsappId: conexion,
+        clienteNumero: numero,
+      });
+      return sesion && sesion.id ? sesion.id : null;
+    } catch (err) {
+      console.log(
+        "[RM_CRM_SESION]",
+        err?.response?.data || err?.message || err
+      );
+      return null;
+    }
+  }
+
   if (opts.lectorContinuarDesdeNodoId) {
+    flowSessionId = await capturarSesionActivaDeEstaLinea();
     const visitadosLector = new Set(opts.visitadosLector || []);
     visitadosLector.add(opts.lectorContinuarDesdeNodoId);
     console.log(
@@ -1945,6 +1969,7 @@ async function ejecutarFlujo(
   }
 
   if (opts.iaResume && opts.nodoResumeId) {
+    flowSessionId = await capturarSesionActivaDeEstaLinea();
     const visitadosResume = new Set(opts.visitadosResume || []);
     visitadosResume.delete(opts.nodoResumeId);
     console.log(
@@ -1959,7 +1984,7 @@ async function ejecutarFlujo(
 
   // Flow sessions — inicio await (Fase 4.5: cancel active + create antes del grafo).
   // Avances/fin siguen fire-and-forget vía registrarAvance/registrarFin.
-  await registrarInicioSesionFlujo({
+  const sesionDeEstaEjecucion = await registrarInicioSesionFlujo({
     usuarioId,
     conexionWhatsappId:
       flowContext.conexionWhatsappId ?? conexionLineaEntrante ?? null,
@@ -1967,6 +1992,10 @@ async function ejecutarFlujo(
     flujoId,
     currentNodeId: "nodo_inicio",
   });
+  flowSessionId =
+    sesionDeEstaEjecucion && sesionDeEstaEjecucion.id
+      ? sesionDeEstaEjecucion.id
+      : null;
 
   await ejecutarNodo("nodo_inicio");
   } finally {

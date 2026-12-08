@@ -239,6 +239,67 @@ async function obtenerFlowSession({ usuarioId, conexionWhatsappId, clienteNumero
   return mapRow(row);
 }
 
+async function obtenerFlowSessionPorId(id) {
+  if (!SUPABASE_URL || !SUPABASE_KEY) {
+    throw new Error("Supabase no configurado");
+  }
+
+  const sesionId = uuidValido(id);
+  if (!sesionId) return null;
+
+  const res = await axios.get(
+    `${SUPABASE_URL}/rest/v1/flow_sessions` +
+      `?id=eq.${encodeURIComponent(sesionId)}` +
+      `&select=${SELECT_COLUMNS}` +
+      "&limit=1",
+    {
+      headers: supabaseHeaders(),
+      timeout: FLOW_SESSION_TIMEOUT_MS,
+    }
+  );
+
+  const row = Array.isArray(res.data) ? res.data[0] : null;
+  return mapRow(row);
+}
+
+/**
+ * Última fila cancelled, sin flujo_id y con el current_node_id indicado.
+ * Ordena por started_at. No usa last_activity_at ni updated_at.
+ */
+async function obtenerUltimaFlowSessionCanceladaSinFlujo({
+  usuarioId,
+  conexionWhatsappId,
+  clienteNumero,
+  currentNodeId,
+}) {
+  if (!SUPABASE_URL || !SUPABASE_KEY) {
+    throw new Error("Supabase no configurado");
+  }
+
+  const clave = resolverClave({ usuarioId, conexionWhatsappId, clienteNumero });
+  const nodo = textoONull(currentNodeId);
+  if (!clave || !nodo) return null;
+
+  const res = await axios.get(
+    `${SUPABASE_URL}/rest/v1/flow_sessions` +
+      `?usuario_id=eq.${encodeURIComponent(clave.usuario_id)}` +
+      `&conexion_whatsapp_id=eq.${encodeURIComponent(clave.conexion_whatsapp_id)}` +
+      `&cliente_numero=eq.${encodeURIComponent(clave.cliente_numero)}` +
+      `&status=eq.${encodeURIComponent("cancelled")}` +
+      "&flujo_id=is.null" +
+      `&current_node_id=eq.${encodeURIComponent(nodo)}` +
+      `&select=${SELECT_COLUMNS}` +
+      "&order=started_at.desc&limit=1",
+    {
+      headers: supabaseHeaders(),
+      timeout: FLOW_SESSION_TIMEOUT_MS,
+    }
+  );
+
+  const row = Array.isArray(res.data) ? res.data[0] : null;
+  return mapRow(row);
+}
+
 /**
  * Actualiza la sesión active más reciente del lead (y flujo si se indica).
  * Campos a escribir: responsibility del caller (servicio).
@@ -439,6 +500,8 @@ module.exports = {
   crearFlowSession,
   obtenerFlowSession,
   obtenerFlowSessionActiva,
+  obtenerFlowSessionPorId,
+  obtenerUltimaFlowSessionCanceladaSinFlujo,
   actualizarFlowSessionActiva,
   actualizarFlowSessionsActivas,
   actualizarFlowSessionsActiveOFinished,

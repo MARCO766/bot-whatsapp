@@ -12,6 +12,8 @@ const {
 } = require("../services/resetFlujoLeadService");
 const {
   camposSesionCanceladaResetbot,
+  camposMarcaResetbot,
+  MARCA_NODO_RESETBOT,
   STATUS_CANCELLED,
 } = require("../services/flowSessionService");
 const { evaluarPrimerMensaje } = require("../services/firstMessageService");
@@ -48,11 +50,23 @@ function filaCreada() {
   return { id: "sess-1", status: "cancelled" };
 }
 
+async function marcaTest() {
+  return {
+    id: "marca-resetbot",
+    status: "cancelled",
+    current_node_id: "resetbot",
+    flujo_id: null,
+  };
+}
+
 async function testCancelaFilasSinCrear() {
   let lecturas = 0;
   let creaciones = 0;
+  const marcas = [];
+  const inicioMs = Date.parse("2026-12-07T18:00:00.000Z");
   const resultado = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    inicioMs,
     cancelar: async () => [sesion("cancelled"), sesion("cancelled")],
     leer: async () => {
       lecturas += 1;
@@ -62,23 +76,33 @@ async function testCancelaFilasSinCrear() {
       creaciones += 1;
       return {};
     },
+    marcar: async (args) => {
+      marcas.push(args);
+      return marcaTest();
+    },
   });
 
   assert.strictEqual(lecturas, 0);
   assert.strictEqual(creaciones, 0);
+  assert.strictEqual(marcas.length, 1);
+  assert.strictEqual(marcas[0].usuarioId, USUARIO);
+  assert.strictEqual(marcas[0].conexionWhatsappId, CONEXION);
+  assert.strictEqual(marcas[0].clienteNumero, NUMERO);
+  assert.strictEqual(marcas[0].ahora, new Date(inicioMs - 1).toISOString());
   assert.strictEqual(resultado.sesiones_canceladas, 2);
   assert.strictEqual(resultado.sesion_creada, false);
   assert.strictEqual(resultado.resultado, "sesiones_canceladas");
   assert.strictEqual(resultado.usuario_id, USUARIO);
   assert.strictEqual(resultado.conexion_whatsapp_id, CONEXION);
   assert.strictEqual(resultado.cliente_numero, NUMERO);
-  ok("cancelar active|finished no crea otra fila");
+  ok("cancelar active|finished no crea la referencia de primer mensaje y deja la marca resetbot");
 }
 
 async function testSinSesionCreaCancelledConLaMismaClave() {
   const creaciones = [];
   const resultado = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     cancelar: async (args) => {
       assert.deepStrictEqual(args, clave());
       return [];
@@ -117,6 +141,7 @@ async function testNoDuplicaSiLaRecienteYaPermitePrimerMensaje() {
     let creaciones = 0;
     const resultado = await asegurarReferenciaCanceladaResetbot({
       ...clave(),
+    marcar: marcaTest,
       cancelar: async () => [],
       leer: async () => existente,
       crear: async () => {
@@ -148,6 +173,7 @@ async function testSesionBloqueanteAnteriorDejaReferenciaMasNueva() {
   const creaciones = [];
   const resultado = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     inicioMs,
     cancelar: async () => [],
     leer: async () => bloqueante,
@@ -170,6 +196,7 @@ async function testNoTapaSesionNacidaDuranteElReset() {
   let creaciones = 0;
   const resultado = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     inicioMs,
     cancelar: async () => [],
     leer: async () => reciente,
@@ -190,6 +217,7 @@ async function testSegundaLecturaEvitaDuplicar() {
   let creaciones = 0;
   const resultado = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     cancelar: async () => [],
     leer: async () => {
       lecturas.push(1);
@@ -215,6 +243,7 @@ async function testErroresNoCrean() {
 
   const cancelacion = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     cancelar: async () => {
       throw new Error("patch fallo");
     },
@@ -226,6 +255,7 @@ async function testErroresNoCrean() {
 
   const forma = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     cancelar: async () => null,
     leer: async () => null,
     crear,
@@ -234,6 +264,7 @@ async function testErroresNoCrean() {
 
   const lectura = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     cancelar: async () => [],
     leer: async () => {
       throw new Error("lectura fallo");
@@ -244,6 +275,7 @@ async function testErroresNoCrean() {
 
   const alta = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     cancelar: async () => [],
     leer: async () => null,
     crear: async () => {
@@ -256,6 +288,7 @@ async function testErroresNoCrean() {
 
   const vacia = await asegurarReferenciaCanceladaResetbot({
     ...clave(),
+    marcar: marcaTest,
     cancelar: async () => [],
     leer: async () => null,
     crear: async () => {
@@ -296,6 +329,22 @@ function testCamposObligatoriosYPrimerMensaje() {
   });
   assert.strictEqual(decision.esPrimerMensaje, true);
   assert.strictEqual(decision.motivo, "sesion_cancelled");
+
+  const marca = camposMarcaResetbot({
+    ...clave(),
+    ahora,
+  });
+  assert.strictEqual(marca.status, "cancelled");
+  assert.strictEqual(marca.flujoId, null);
+  assert.strictEqual(marca.currentNodeId, MARCA_NODO_RESETBOT);
+  assert.strictEqual(marca.currentNodeId, "resetbot");
+  assert.strictEqual(marca.startedAt, ahora);
+  assert.strictEqual(campos.currentNodeId, null);
+  const decisionMarca = evaluarPrimerMensaje({
+    sesion: { status: marca.status, expires_at: marca.expiresAt },
+    existeHistorialEntrante: true,
+  });
+  assert.strictEqual(decisionMarca.esPrimerMensaje, true);
   ok("la fila cancelled cumple el esquema y permite Primer mensaje con historial");
 }
 
@@ -321,11 +370,15 @@ function testContratoDeCodigo() {
     reset.indexOf("async function finalizarFlujoLeadTrasRemarketing")
   );
   const posCancelar = asegurar.indexOf("await cancelar(");
+  const posMarca = asegurar.indexOf("await escribirMarcaResetbot(");
   const posLeer = asegurar.indexOf("await leer(");
   const posDecidir = asegurar.indexOf("decidirReferenciaCanceladaResetbot(");
   const posCrear = asegurar.indexOf("await crear(");
-  assert.ok(posCancelar > 0 && posCancelar < posLeer);
+  assert.ok(posCancelar > 0 && posCancelar < posMarca && posMarca < posLeer);
   assert.ok(posLeer < posDecidir && posDecidir < posCrear);
+  assert.ok(reset.includes("inicioMs - 1"));
+  assert.ok(!reset.includes("order=last_activity_at"));
+  assert.ok(!reset.includes("order=updated_at"));
 
   const alta = sesiones.slice(
     sesiones.indexOf("async function crearSesionCanceladaResetbot"),

@@ -42,6 +42,27 @@ const USUARIO = "user-rm";
 const NUMERO = "5491110002222";
 const CONEXION = "conn-rm";
 const FLUJO = "flujo-1";
+const SESION_RM = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+function ejecucionRemarketingVigente() {
+  return {
+    flowSessionId: SESION_RM,
+    deps: {
+      leerSesion: async (id) => ({
+        id,
+        usuario_id: USUARIO,
+        cliente_numero: NUMERO,
+        conexion_whatsapp_id: CONEXION,
+        started_at: "2099-01-01T00:00:00.000Z",
+        status: "active",
+        flujo_id: FLUJO,
+        current_node_id: "nodo_inicio",
+      }),
+      leerMarca: async () => null,
+      cancelarIds: async () => [],
+    },
+  };
+}
 
 let passed = 0;
 function ok(name) {
@@ -304,6 +325,7 @@ async function testProgramacionIndependiente() {
     nodoId: "nodo_rm",
     nodo: rm,
     conexionWhatsappId: CONEXION,
+    ...ejecucionRemarketingVigente(),
   });
 
   assert.ok(a.programados > 0);
@@ -337,6 +359,7 @@ async function testProgramacionIndependiente() {
     nodoId: "nodo_rm",
     nodo: rm,
     conexionWhatsappId: CONEXION,
+    ...ejecucionRemarketingVigente(),
   });
   assert.strictEqual(repetidoSv.omitido, true);
   assert.strictEqual(repetidoRm.omitido, true);

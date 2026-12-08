@@ -11,6 +11,8 @@ const {
   crearFlowSession,
   obtenerFlowSession,
   obtenerFlowSessionActiva,
+  obtenerFlowSessionPorId,
+  obtenerUltimaFlowSessionCanceladaSinFlujo,
   actualizarFlowSessionActiva,
   actualizarFlowSessionsActivas,
   actualizarFlowSessionsActiveOFinished,
@@ -27,6 +29,7 @@ const STATUS_FINISHED = "finished";
 const STATUS_CANCELLED = "cancelled";
 const STATUS_EXPIRED = "expired";
 const NODO_INICIO_DEFAULT = "nodo_inicio";
+const MARCA_NODO_RESETBOT = "resetbot";
 
 const MOTIVO_NO_ACTIVE_SESSION = "NO_ACTIVE_SESSION";
 const MOTIVO_SESSION_EXPIRED = "SESSION_EXPIRED";
@@ -253,6 +256,41 @@ async function crearSesionCanceladaResetbot({
 }
 
 /**
+ * Marca de RESETBOT en su propia fila. No es la referencia de Primer mensaje:
+ * esa deja current_node_id en null. Una cancelación al abrir otro flujo
+ * conserva el flujo_id y el nodo real.
+ */
+function camposMarcaResetbot(args = {}) {
+  return {
+    ...camposSesionCanceladaResetbot(args),
+    currentNodeId: MARCA_NODO_RESETBOT,
+  };
+}
+
+function esFilaMarcaResetbot(fila) {
+  if (!fila || typeof fila !== "object") return false;
+  if (String(fila.status || "").trim() !== STATUS_CANCELLED) return false;
+  if (fila.flujo_id != null && String(fila.flujo_id).trim() !== "") return false;
+  return String(fila.current_node_id || "").trim() === MARCA_NODO_RESETBOT;
+}
+
+async function crearMarcaResetbot(args = {}) {
+  return crearFlowSession(camposMarcaResetbot(args));
+}
+
+async function obtenerSesionPorId(id) {
+  return obtenerFlowSessionPorId(id);
+}
+
+async function obtenerUltimaMarcaResetbot(payload = {}) {
+  const fila = await obtenerUltimaFlowSessionCanceladaSinFlujo({
+    ...(payload || {}),
+    currentNodeId: MARCA_NODO_RESETBOT,
+  });
+  return esFilaMarcaResetbot(fila) ? fila : null;
+}
+
+/**
  * Marca la sesión active más reciente como expired (no elimina la fila).
  * Usado por el runtime tras evaluarCicloVidaSesionFlujo (el evaluador no escribe).
  */
@@ -326,7 +364,7 @@ async function registrarInicioSesionFlujo({
   currentNodeId = NODO_INICIO_DEFAULT,
 }) {
   try {
-    await crearSesion({
+    return await crearSesion({
       usuarioId,
       conexionWhatsappId,
       clienteNumero,
@@ -339,6 +377,7 @@ async function registrarInicioSesionFlujo({
       "[FLOW_SESSION_AUDIT] inicio",
       err?.response?.data || err?.message || err
     );
+    return null;
   }
 }
 
@@ -729,6 +768,11 @@ module.exports = {
   cancelarSesionPorResetbot,
   camposSesionCanceladaResetbot,
   crearSesionCanceladaResetbot,
+  camposMarcaResetbot,
+  crearMarcaResetbot,
+  esFilaMarcaResetbot,
+  obtenerSesionPorId,
+  obtenerUltimaMarcaResetbot,
   expirarSesion,
   obtenerSesionActiva,
   obtenerSesion,
@@ -755,4 +799,5 @@ module.exports = {
   MOTIVO_SESSION_EXPIRED,
   RENEW_ON_ACTIVITY_DEFAULT,
   NODO_INICIO_DEFAULT,
+  MARCA_NODO_RESETBOT,
 };

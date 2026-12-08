@@ -43,6 +43,7 @@ let passed = 0;
 let db = [];
 let deletes = [];
 let patches = [];
+let flowPosts = [];
 
 function ok(nombre) {
   passed += 1;
@@ -132,6 +133,7 @@ function instalarMock() {
   db = [];
   deletes = [];
   patches = [];
+  flowPosts = [];
 
   axios.get = async (url) => {
     if (!String(url).includes("/seguimientos_v2")) return { data: [] };
@@ -167,7 +169,10 @@ function instalarMock() {
       db.push(...filas);
       return { data: filas.map((row) => ({ ...row })) };
     }
-    return { data: [] };
+    if (!String(url).includes("/flow_sessions")) return { data: [] };
+    const row = { id: "marca-resetbot", ...(body || {}) };
+    flowPosts.push(row);
+    return { data: [row] };
   };
 
   axios.patch = async (url, body) => {
@@ -343,6 +348,32 @@ async function testNuevoFlujoProgramaDespues() {
     nodoId: "nodo_rm_nuevo",
     nodo: nodoRemarketing("Oferta nueva"),
     conexionWhatsappId: CONEXION,
+    flowSessionId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    deps: {
+      leerSesion: async () => ({
+        id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        usuario_id: USUARIO,
+        cliente_numero: NUMERO,
+        conexion_whatsapp_id: CONEXION,
+        started_at: "2099-06-01T00:00:00.000Z",
+        status: "active",
+        flujo_id: FLUJO,
+        current_node_id: "nodo_inicio",
+      }),
+      leerMarca: async () => ({
+        id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        usuario_id: USUARIO,
+        cliente_numero: NUMERO,
+        conexion_whatsapp_id: CONEXION,
+        status: "cancelled",
+        flujo_id: null,
+        current_node_id: "resetbot",
+        started_at: "2099-01-01T00:00:00.000Z",
+        last_activity_at: "2099-12-01T00:00:00.000Z",
+        updated_at: "2099-12-01T00:00:00.000Z",
+      }),
+      cancelarIds: async () => [],
+    },
   });
 
   assert.strictEqual(programado.omitido, undefined);
@@ -385,6 +416,17 @@ async function testResetbotCompletoSigueYCancela() {
   assert.strictEqual(db.find((row) => row.id === "enviado").estado, "enviado");
   assert.strictEqual(db.find((row) => row.id === "otra-conexion").estado, "pendiente");
   assert.ok(patches.some((patch) => String(patch.url).includes("/flow_sessions")));
+  assert.strictEqual(flowPosts.length, 1);
+  assert.strictEqual(flowPosts[0].status, "cancelled");
+  assert.strictEqual(flowPosts[0].flujo_id, null);
+  assert.strictEqual(flowPosts[0].current_node_id, "resetbot");
+  assert.strictEqual(flowPosts[0].usuario_id, USUARIO);
+  assert.strictEqual(flowPosts[0].cliente_numero, NUMERO);
+  assert.strictEqual(flowPosts[0].conexion_whatsapp_id, CONEXION);
+  const corte = Date.parse(flowPosts[0].started_at);
+  assert.ok(Number.isFinite(corte));
+  assert.ok(Date.now() - corte < 5000);
+  assert.ok(Date.now() - corte >= 1);
   assert.ok(patches.some((patch) => String(patch.url).includes("familia=eq.remarketing")));
   assert.ok(deletes.every((url) => !url.includes("/seguimientos_v2")));
   assert.ok(deletes.every((url) => !url.includes("/mensajes")));

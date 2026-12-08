@@ -20,6 +20,7 @@ const {
   cancelarSesionPorResetbot,
   obtenerSesion,
   crearSesionCanceladaResetbot,
+  crearMarcaResetbot,
 } = require("./flowSessionService");
 const { sesionBloqueaReingreso } = require("./firstMessageService");
 
@@ -193,6 +194,67 @@ function filaCanceladaCreada(fila) {
   return Boolean(fila && fila.id && String(fila.status || "").trim() === "cancelled");
 }
 
+function filaMarcaResetbotCreada(fila) {
+  return (
+    filaCanceladaCreada(fila) &&
+    String(fila.current_node_id || "").trim() === "resetbot" &&
+    (fila.flujo_id == null || String(fila.flujo_id).trim() === "")
+  );
+}
+
+function registrarFalloMarcaResetbot({
+  usuarioId,
+  conexionWhatsappId,
+  clienteNumero,
+  error,
+}) {
+  console.error("[RESETBOT_MARCA_FALLO]", {
+    usuario_id: usuarioId ?? null,
+    cliente_numero: clienteNumero ?? null,
+    conexion_whatsapp_id: conexionWhatsappId ?? null,
+    error: error || "marca resetbot no persistida",
+  });
+}
+
+async function escribirMarcaResetbot({
+  usuarioId,
+  conexionWhatsappId,
+  clienteNumero,
+  inicioMs,
+  marcar,
+}) {
+  const clave = { usuarioId, conexionWhatsappId, clienteNumero };
+  if (!Number.isFinite(inicioMs)) {
+    registrarFalloMarcaResetbot({
+      ...clave,
+      error: "inicio sin timestamp",
+    });
+    return null;
+  }
+  try {
+    const fila = await marcar({
+      usuarioId,
+      conexionWhatsappId,
+      clienteNumero,
+      ahora: new Date(inicioMs - 1).toISOString(),
+    });
+    if (!filaMarcaResetbotCreada(fila)) {
+      registrarFalloMarcaResetbot({
+        ...clave,
+        error: "respuesta sin fila resetbot",
+      });
+      return null;
+    }
+    return fila;
+  } catch (err) {
+    registrarFalloMarcaResetbot({
+      ...clave,
+      error: detalleErrorResetbot(err),
+    });
+    return null;
+  }
+}
+
 async function asegurarReferenciaCanceladaResetbot({
   usuarioId,
   conexionWhatsappId,
@@ -200,6 +262,7 @@ async function asegurarReferenciaCanceladaResetbot({
   cancelar = cancelarSesionPorResetbot,
   leer = obtenerSesion,
   crear = crearSesionCanceladaResetbot,
+  marcar = crearMarcaResetbot,
   inicioMs = Date.now(),
 } = {}) {
   const clave = {
@@ -228,6 +291,14 @@ async function asegurarReferenciaCanceladaResetbot({
   if (!Array.isArray(filasCanceladas)) {
     return { ...base, resultado: "error_cancelacion" };
   }
+
+  await escribirMarcaResetbot({
+    usuarioId,
+    conexionWhatsappId,
+    clienteNumero,
+    inicioMs,
+    marcar,
+  });
 
   if (filasCanceladas.length > 0) {
     return {

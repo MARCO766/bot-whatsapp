@@ -1,7 +1,18 @@
 const crypto = require("crypto");
 const { parseRemarketingCrmNode } = require("./remarketingCrmParser");
-const { insertarPasos, obtenerCampanaActiva, normalizarConexionId } = require("../seguimientoV2/seguimientoV2Repository");
+const {
+  insertarPasos,
+  obtenerCampanaActiva,
+  normalizarConexionId,
+  cancelarRemarketingPorIds,
+} = require("../seguimientoV2/seguimientoV2Repository");
 const { ESTADOS_SEGUIMIENTO_V2, FAMILIA_REMARKETING } = require("../seguimientoV2/constants");
+const {
+  esFilaMarcaResetbot,
+  obtenerSesionPorId,
+  obtenerUltimaMarcaResetbot,
+  STATUS_CANCELLED,
+} = require("../flowSessionService");
 
 function toTimestamptzUtc(value) {
   const date = value instanceof Date ? value : new Date(value);
@@ -15,6 +26,43 @@ function checkpointAlProgramar() {
   return toTimestamptzUtc(Date.now() + 2000);
 }
 
+function mismaClaveSesion(fila, { usuarioId, numero, conexionId }) {
+  if (!fila) return false;
+  return (
+    String(fila.usuario_id || "").trim() === String(usuarioId || "").trim() &&
+    String(fila.cliente_numero || "").trim() === String(numero || "").trim() &&
+    normalizarConexionId(fila.conexion_whatsapp_id) === conexionId
+  );
+}
+
+/**
+ * La ejecución sigue siendo la original si su flow_session nació después
+ * de la última marca RESETBOT de esta clave. La marca se reconoce por
+ * status, flujo_id y current_node_id; el corte es started_at.
+ */
+function evaluarEjecucionRemarketing(sesion, marca, clave) {
+  if (!sesion || !sesion.id || !mismaClaveSesion(sesion, clave)) {
+    return { vigente: false, motivo: "ejecucion_no_verificada" };
+  }
+  if (String(sesion.status || "").trim() === STATUS_CANCELLED) {
+    return { vigente: false, motivo: "ejecucion_sesion_cancelada" };
+  }
+  const inicio = Date.parse(sesion.started_at);
+  if (!Number.isFinite(inicio)) {
+    return { vigente: false, motivo: "ejecucion_no_verificada" };
+  }
+  if (marca == null) return { vigente: true, motivo: null };
+  if (!esFilaMarcaResetbot(marca) || !mismaClaveSesion(marca, clave)) {
+    return { vigente: false, motivo: "ejecucion_no_verificada" };
+  }
+  const corte = Date.parse(marca.started_at);
+  if (!Number.isFinite(corte)) {
+    return { vigente: false, motivo: "ejecucion_no_verificada" };
+  }
+  if (inicio > corte) return { vigente: true, motivo: null };
+  return { vigente: false, motivo: "ejecucion_anterior_a_resetbot" };
+}
+
 async function programarRemarketingCrmEnFlujo({
   numero,
   usuarioId,
@@ -22,6 +70,8 @@ async function programarRemarketingCrmEnFlujo({
   nodoId,
   nodo,
   conexionWhatsappId,
+  flowSessionId = null,
+  deps = {},
 }) {
   const conexionId = normalizarConexionId(conexionWhatsappId);
 
@@ -33,6 +83,51 @@ async function programarRemarketingCrmEnFlujo({
       nodo_id: nodoId ?? null,
     });
     return { campanaId: null, programados: 0, familia: FAMILIA_REMARKETING };
+  }
+
+  const leerSesion = deps.leerSesion || obtenerSesionPorId;
+  const leerMarca = deps.leerMarca || obtenerUltimaMarcaResetbot;
+  const cancelarIds = deps.cancelarIds || cancelarRemarketingPorIds;
+  const insertar = deps.insertarPasos || insertarPasos;
+  const clave = { usuarioId, numero, conexionId };
+
+  async function vigenciaDeEstaEjecucion() {
+    if (!flowSessionId) {
+      return { vigente: false, motivo: "ejecucion_no_verificada" };
+    }
+    try {
+      const sesion = await leerSesion(flowSessionId);
+      const marca = await leerMarca({
+        usuarioId,
+        conexionWhatsappId: conexionId,
+        clienteNumero: numero,
+      });
+      return evaluarEjecucionRemarketing(sesion, marca, clave);
+    } catch (err) {
+      console.log(
+        "[RM_CRM_RESETBOT] verificacion",
+        err?.response?.data || err?.message || err
+      );
+      return { vigente: false, motivo: "ejecucion_no_verificada" };
+    }
+  }
+
+  const antes = await vigenciaDeEstaEjecucion();
+  if (!antes.vigente) {
+    console.log("[RM_CRM_RESETBOT]", {
+      motivo: antes.motivo,
+      flow_session_id: flowSessionId || null,
+      usuario_id: usuarioId,
+      cliente_numero: numero,
+      conexion_whatsapp_id: conexionId,
+    });
+    return {
+      campanaId: null,
+      programados: 0,
+      omitido: true,
+      motivo: antes.motivo,
+      familia: FAMILIA_REMARKETING,
+    };
   }
 
   const campanaActiva = await obtenerCampanaActiva({
@@ -108,7 +203,47 @@ async function programarRemarketingCrmEnFlujo({
     });
   }
 
-  const insertados = await insertarPasos(rows);
+  const insertados = await insertar(rows);
+  const despues = await vigenciaDeEstaEjecucion();
+  if (
+    !despues.vigente &&
+    (despues.motivo === "ejecucion_anterior_a_resetbot" ||
+      despues.motivo === "ejecucion_sesion_cancelada")
+  ) {
+    const ids = (insertados || []).map((row) => row && row.id).filter(Boolean);
+    let cancelados = [];
+    try {
+      cancelados = await cancelarIds({
+        ids,
+        usuarioId,
+        numero,
+        conexionWhatsappId: conexionId,
+        motivo: "resetbot",
+      });
+    } catch (err) {
+      console.log(
+        "[RM_CRM_RESETBOT] cancelar insercion",
+        err?.response?.data || err?.message || err
+      );
+    }
+    console.log("[RM_CRM_RESETBOT]", {
+      motivo: "resetbot_durante_insercion",
+      flow_session_id: flowSessionId,
+      ids,
+      cancelados: Array.isArray(cancelados) ? cancelados.length : 0,
+      usuario_id: usuarioId,
+      cliente_numero: numero,
+      conexion_whatsapp_id: conexionId,
+    });
+    return {
+      campanaId,
+      programados: 0,
+      omitido: true,
+      motivo: "resetbot_durante_insercion",
+      cancelados: Array.isArray(cancelados) ? cancelados.length : 0,
+      familia: FAMILIA_REMARKETING,
+    };
+  }
 
   console.log("[RM_CRM_PROGRAMADO]", {
     campana_id: campanaId,
@@ -132,4 +267,5 @@ async function programarRemarketingCrmEnFlujo({
 
 module.exports = {
   programarRemarketingCrmEnFlujo,
+  evaluarEjecucionRemarketing,
 };
