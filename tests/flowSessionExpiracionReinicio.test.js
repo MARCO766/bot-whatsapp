@@ -254,8 +254,32 @@ function instalarMock() {
       return { data: [flujoBuilderBody()] };
     }
     if (texto.includes("/flow_sessions")) {
-      const rows = filasFlow(texto);
-      return { data: texto.includes("limit=1") ? rows.slice(0, 1) : rows };
+      let rows = filasFlow(texto);
+      if (texto.includes("expires_at=not.is.null")) {
+        rows = rows.filter(
+          (row) => row.expires_at != null && String(row.expires_at).trim() !== ""
+        );
+      }
+      const posterior = texto.match(/(?:^|[?&])started_at=gt\.([^&]+)/);
+      if (posterior) {
+        const corte = Date.parse(decodeURIComponent(posterior[1]));
+        rows = rows.filter((row) => {
+          const inicio = Date.parse(row.started_at);
+          return Number.isFinite(corte) && Number.isFinite(inicio) && inicio > corte;
+        });
+      }
+      if (texto.includes("order=expires_at.desc")) {
+        rows.sort((a, b) => {
+          const diff = Date.parse(b.expires_at) - Date.parse(a.expires_at);
+          if (diff !== 0) return diff;
+          return Date.parse(b.started_at) - Date.parse(a.started_at);
+        });
+      } else if (texto.includes("order=started_at.asc")) {
+        rows.sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
+      }
+      const limite = texto.match(/(?:^|[?&])limit=(\d+)/);
+      if (limite) rows = rows.slice(0, Number(limite[1]));
+      return { data: rows };
     }
     if (texto.includes("/ia_sessions")) {
       const clave = iaClave(
@@ -1195,13 +1219,58 @@ async function testRemarketingNoSobreviveExpiracion() {
   assertNoBorraExpires(fecha);
   ok("14. expires_at no se modifica durante la limpieza");
 
+  const inicioCicloNuevo = new Date(
+    Math.max(Date.parse(fecha), Date.parse(enviado.enviado_en)) + 1000
+  ).toISOString();
   const nueva = ponerSesion({
     id: crypto.randomUUID(),
     status: "active",
     current_node_id: "nodo_inicio",
-    started_at: new Date().toISOString(),
+    started_at: inicioCicloNuevo,
     expires_at: futuro(),
   });
+  const getsAntesPrecio = gets.length;
+  const parchesAntesPrecio = patches.length;
+  const decisionNuevoCiclo = await resolverCondicionPrecioRemarketing({
+    precio: "70 Bs.",
+    usuarioId: USUARIO,
+    numero: NUMERO,
+    conexionWhatsappId: CONN_A,
+    flujoId: FLUJO,
+  });
+  assert.strictEqual(decisionNuevoCiclo.aplica, false);
+  assert.strictEqual(decisionNuevoCiclo.motivo, "envio_no_confirmado");
+  assert.strictEqual(decisionNuevoCiclo.instruccion, "");
+  assert.strictEqual(enviado.estado, "enviado");
+  assert.strictEqual(enviado.meta_message_id, "wamid.enviado");
+  assert.strictEqual(enviado.enviado_en, "2026-12-08T15:00:00.000Z");
+  assert.strictEqual(patches.length, parchesAntesPrecio);
+  const lecturasNuevoCiclo = gets.slice(getsAntesPrecio).filter(
+    (item) => item.includes("/seguimientos_v2") && item.includes("estado=eq.enviado")
+  );
+  assert.strictEqual(lecturasNuevoCiclo.length, 1);
+  const corteNuevo = decodeURIComponent(
+    lecturasNuevoCiclo[0].match(/enviado_en=gt\.([^&]+)/)[1]
+  );
+  assert.strictEqual(Date.parse(corteNuevo), Date.parse(inicioCicloNuevo));
+  const lecturasSesion = gets.slice(getsAntesPrecio).filter(
+    (item) =>
+      item.includes("/flow_sessions") &&
+      item.includes(`flujo_id=eq.${encodeURIComponent(FLUJO)}`) &&
+      !item.includes("current_node_id=eq.resetbot")
+  );
+  const lecturaExpiracion = lecturasSesion.find((item) => item.includes("status=eq.expired"));
+  const lecturaPosterior = lecturasSesion.find((item) => item.includes("started_at=gt."));
+  assert.ok(lecturaExpiracion.includes("expires_at=not.is.null"));
+  assert.ok(lecturaExpiracion.includes("order=expires_at.desc,started_at.desc"));
+  assert.ok(lecturaExpiracion.includes("limit=1"));
+  assert.ok(lecturaExpiracion.includes(`usuario_id=eq.${encodeURIComponent(USUARIO)}`));
+  assert.ok(lecturaExpiracion.includes(`cliente_numero=eq.${encodeURIComponent(NUMERO)}`));
+  assert.ok(lecturaExpiracion.includes(`conexion_whatsapp_id=eq.${encodeURIComponent(CONN_A)}`));
+  assert.ok(lecturaPosterior.includes("order=started_at.asc"));
+  assert.ok(lecturaPosterior.includes("limit=1"));
+  assert.ok(!lecturaPosterior.includes("status=eq."));
+  ok("15. el ciclo nuevo no hereda el precio del Remarketing del ciclo expirado");
   const programado = await programarRemarketingCrmEnFlujo({
     numero: NUMERO,
     usuarioId: USUARIO,

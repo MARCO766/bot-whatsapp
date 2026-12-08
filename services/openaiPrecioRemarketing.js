@@ -1,8 +1,12 @@
 /**
  * Precio Remarketing del nodo OpenAI.
  * Solo lectura de seguimientos_v2 (familia remarketing, estado enviado,
- * meta_message_id presente y enviado_en posterior al último RESETBOT)
- * y de crm_conversiones. No reescribe el prompt ni el historial.
+ * meta_message_id presente y enviado_en posterior al corte efectivo),
+ * de la marca RESETBOT y de flow_sessions del mismo flujo.
+ * El corte efectivo es el más reciente entre RESETBOT y el started_at
+ * de la primera sesión posterior a la última expiración real. Ese piso
+ * se mantiene aunque el ciclo siguiente pase a finished.
+ * También lee crm_conversiones. No reescribe el prompt ni el historial.
  */
 const axios = require("axios");
 const {
@@ -17,12 +21,16 @@ const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
 const TABLA_SEGUIMIENTOS = "seguimientos_v2";
 const TABLA_CONVERSIONES = "crm_conversiones";
+const TABLA_SESIONES = "flow_sessions";
 const PRECIO_MAX = 160;
+const STATUS_EXPIRED = "expired";
 
 const SELECT_ENVIO =
   "id,usuario_id,cliente_numero,conexion_whatsapp_id,flujo_id,familia,estado,enviado_en,meta_message_id";
 const SELECT_CONVERSION =
   "id,usuario_id,cliente_numero,conexion_whatsapp_id,flujo_id,creado_en";
+const SELECT_SESION =
+  "id,usuario_id,conexion_whatsapp_id,cliente_numero,flujo_id,current_node_id,status,started_at,expires_at";
 
 function headers(extra = {}) {
   return {
@@ -76,8 +84,10 @@ function metaMessageIdPresente(row) {
 }
 
 /**
- * corteMs es started_at de la última marca RESETBOT.
- * null conserva el comportamiento sin marca: no hay corte temporal.
+ * corteMs es el corte efectivo: el más reciente entre started_at de
+ * RESETBOT y el started_at de la primera sesión posterior a la última
+ * expiración real. Ese piso permanece aunque esa sesión ya esté finished.
+ * null conserva el comportamiento sin corte: no hay filtro temporal.
  * Un envío con enviado_en anterior o igual al corte no es evidencia.
  */
 function elegirEnvioRemarketingValido(filas, alcance, corteMs = null) {
@@ -107,6 +117,62 @@ function corteDeMarcaResetbot(marca) {
   const corteMs = fechaMs(marca.started_at);
   if (corteMs == null) return { corteMs: null, iso: null, invalida: true };
   return { corteMs, iso: new Date(corteMs).toISOString(), invalida: false };
+}
+
+function mismaSesionFlujo(row, alcance) {
+  if (!row || typeof row !== "object") return false;
+  return (
+    textoId(row.usuario_id) === textoId(alcance?.usuarioId) &&
+    textoId(row.cliente_numero) === textoId(alcance?.numero) &&
+    textoId(row.conexion_whatsapp_id) === textoId(alcance?.conexionWhatsappId) &&
+    textoId(row.flujo_id) === textoId(alcance?.flujoId) &&
+    textoId(row.flujo_id) !== ""
+  );
+}
+
+function maximoCorteMs(corteResetbotMs, corteExpiracionMs) {
+  const resetbot =
+    corteResetbotMs != null && Number.isFinite(corteResetbotMs) ? corteResetbotMs : null;
+  const expiracion =
+    corteExpiracionMs != null && Number.isFinite(corteExpiracionMs)
+      ? corteExpiracionMs
+      : null;
+  if (resetbot == null) return expiracion;
+  if (expiracion == null) return resetbot;
+  return Math.max(resetbot, expiracion);
+}
+
+/**
+ * Piso permanente: started_at de la primera sesión del mismo flujo
+ * cuyo inicio es posterior al expires_at de la última fila expired.
+ * No exige que esa sesión siga active. Una finished, un ciclo posterior
+ * o más filas intermedias no mueven el piso. Sin expires_at comparable
+ * no se inventa un corte. Una cancelled de RESETBOT no es expiración.
+ */
+function corteDeCicloTrasExpiracion(filas, alcance) {
+  const propias = (Array.isArray(filas) ? filas : [])
+    .filter((row) => mismaSesionFlujo(row, alcance))
+    .filter((row) => textoId(row.current_node_id) !== "resetbot")
+    .map((row) => ({ row, inicio: fechaMs(row.started_at) }))
+    .filter((item) => item.inicio != null);
+
+  const expiradas = propias
+    .filter((item) => textoId(item.row.status) === STATUS_EXPIRED)
+    .map((item) => ({ ...item, exp: fechaMs(item.row.expires_at) }))
+    .filter((item) => item.exp != null);
+  if (!expiradas.length) return { corteMs: null, iso: null };
+
+  expiradas.sort((a, b) => b.exp - a.exp || b.inicio - a.inicio);
+  const ultima = expiradas[0];
+  const posterior = propias
+    .filter((item) => item.inicio > ultima.exp)
+    .sort((a, b) => a.inicio - b.inicio)[0];
+  if (!posterior) return { corteMs: null, iso: null };
+
+  return {
+    corteMs: posterior.inicio,
+    iso: new Date(posterior.inicio).toISOString(),
+  };
 }
 
 function conversionQueCierraOferta(envio, conversiones, alcance) {
@@ -180,9 +246,10 @@ function resultado(parcial) {
  * El precio promocional aplica si hay un envío confirmado de este
  * flujo, cliente y conexión, con meta_message_id, y ninguna conversión
  * del mismo usuario, cliente y conexión con creado_en igual o posterior
- * a enviado_en. Si llega el corte de RESETBOT, el envío tiene que ser
- * posterior a esa marca. Si esa conversión existe, la oferta no aplica
- * y la instrucción de cierre solo viaja en la llamada. No reescribe el
+ * a enviado_en. El envío tiene que ser posterior al corte efectivo: el
+ * más reciente entre RESETBOT y la primera sesión posterior a la
+ * última expiración real. Si esa conversión existe, la oferta no aplica y la
+ * instrucción de cierre solo viaja en la llamada. No reescribe el
  * prompt ni el historial.
  */
 function decidirPrecioRemarketing({
@@ -191,6 +258,7 @@ function decidirPrecioRemarketing({
   conversiones,
   alcance,
   corteResetbotMs = null,
+  corteExpiracionMs = null,
 }) {
   const precioNorm = normalizarPrecioRemarketing(precio);
   if (!precioNorm) {
@@ -204,7 +272,11 @@ function decidirPrecioRemarketing({
     });
   }
 
-  const envio = elegirEnvioRemarketingValido(envios, alcance, corteResetbotMs);
+  const envio = elegirEnvioRemarketingValido(
+    envios,
+    alcance,
+    maximoCorteMs(corteResetbotMs, corteExpiracionMs)
+  );
   if (!envio) {
     return resultado({
       motivo: "envio_no_confirmado",
@@ -264,6 +336,39 @@ async function listarEnviosRemarketing(alcance, corteIso = null) {
   url +=
     `&select=${SELECT_ENVIO}` +
     `&order=enviado_en.desc&limit=50`;
+
+  const response = await axios.get(url, { headers: headers() });
+  return filasDe(response.data);
+}
+
+function urlSesionesAlcance(alcance) {
+  return (
+    `${SUPABASE_URL}/rest/v1/${TABLA_SESIONES}` +
+    `?usuario_id=eq.${encodeURIComponent(textoId(alcance.usuarioId))}` +
+    `&conexion_whatsapp_id=eq.${encodeURIComponent(textoId(alcance.conexionWhatsappId))}` +
+    `&cliente_numero=eq.${encodeURIComponent(textoId(alcance.numero))}` +
+    `&flujo_id=eq.${encodeURIComponent(textoId(alcance.flujoId))}`
+  );
+}
+
+async function listarUltimaExpiracionFlujo(alcance) {
+  const url =
+    urlSesionesAlcance(alcance) +
+    `&status=eq.${encodeURIComponent(STATUS_EXPIRED)}` +
+    `&expires_at=not.is.null` +
+    `&select=${SELECT_SESION}` +
+    `&order=expires_at.desc,started_at.desc&limit=1`;
+
+  const response = await axios.get(url, { headers: headers() });
+  return filasDe(response.data);
+}
+
+async function listarPrimeraSesionPosterior(alcance, expiresAtIso) {
+  const url =
+    urlSesionesAlcance(alcance) +
+    `&started_at=gt.${encodeURIComponent(expiresAtIso)}` +
+    `&select=${SELECT_SESION}` +
+    `&order=started_at.asc&limit=1`;
 
   const response = await axios.get(url, { headers: headers() });
   return filasDe(response.data);
@@ -340,9 +445,55 @@ async function resolverCondicionPrecioRemarketing({
     });
   }
 
+  let expiradas;
+  try {
+    expiradas = await listarUltimaExpiracionFlujo(alcance);
+  } catch (error) {
+    console.warn(
+      "[PRECIO_REMARKETING] no se pudo leer la última expiración en flow_sessions; no se aplica el precio promocional",
+      error?.response?.data || error?.message || error
+    );
+    return resultado({
+      motivo: "error_consulta",
+      consultado: true,
+      precio: precioNorm,
+    });
+  }
+
+  const expiracion = filasDe(expiradas)[0] || null;
+  const expMs = expiracion ? fechaMs(expiracion.expires_at) : null;
+  let posterior = null;
+  if (expiracion && expMs != null) {
+    try {
+      const posteriores = await listarPrimeraSesionPosterior(
+        alcance,
+        new Date(expMs).toISOString()
+      );
+      posterior = filasDe(posteriores)[0] || null;
+    } catch (error) {
+      console.warn(
+        "[PRECIO_REMARKETING] no se pudo leer la primera sesión posterior a la expiración; no se aplica el precio promocional",
+        error?.response?.data || error?.message || error
+      );
+      return resultado({
+        motivo: "error_consulta",
+        consultado: true,
+        precio: precioNorm,
+      });
+    }
+  }
+
+  const ciclo = corteDeCicloTrasExpiracion(
+    [expiracion, posterior].filter(Boolean),
+    alcance
+  );
+  const corteEfectivoMs = maximoCorteMs(corte.corteMs, ciclo.corteMs);
+  const corteEfectivoIso =
+    corteEfectivoMs == null ? null : new Date(corteEfectivoMs).toISOString();
+
   let envios;
   try {
-    envios = await listarEnviosRemarketing(alcance, corte.iso);
+    envios = await listarEnviosRemarketing(alcance, corteEfectivoIso);
   } catch (error) {
     console.warn(
       "[PRECIO_REMARKETING] no se pudo leer seguimientos_v2; se mantiene el precio del prompt",
@@ -355,7 +506,7 @@ async function resolverCondicionPrecioRemarketing({
     });
   }
 
-  const envio = elegirEnvioRemarketingValido(envios, alcance, corte.corteMs);
+  const envio = elegirEnvioRemarketingValido(envios, alcance, corteEfectivoMs);
   if (!envio) {
     return decidirPrecioRemarketing({
       precio: precioNorm,
@@ -363,6 +514,7 @@ async function resolverCondicionPrecioRemarketing({
       conversiones: [],
       alcance,
       corteResetbotMs: corte.corteMs,
+      corteExpiracionMs: ciclo.corteMs,
     });
   }
 
@@ -388,6 +540,7 @@ async function resolverCondicionPrecioRemarketing({
     conversiones,
     alcance,
     corteResetbotMs: corte.corteMs,
+    corteExpiracionMs: ciclo.corteMs,
   });
 
   console.log("[PRECIO_REMARKETING]", {
@@ -397,6 +550,8 @@ async function resolverCondicionPrecioRemarketing({
     usuario_id: textoId(usuarioId),
     conexion_whatsapp_id: textoId(conexionWhatsappId),
     corte_resetbot: corte.iso,
+    corte_expiracion: ciclo.iso,
+    corte_efectivo: corteEfectivoIso,
   });
 
   return decision;
@@ -481,6 +636,8 @@ module.exports = {
   construirInstruccionPrecioRemarketing,
   construirInstruccionPrecioRemarketingVencido,
   elegirEnvioRemarketingValido,
+  corteDeCicloTrasExpiracion,
+  maximoCorteMs,
   decidirPrecioRemarketing,
   resolverCondicionPrecioRemarketing,
   cancelarRemarketingPendientePorConversion,

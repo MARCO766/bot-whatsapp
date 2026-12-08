@@ -45,6 +45,7 @@ const axiosPatch = axios.patch;
 
 const {
   decidirPrecioRemarketing,
+  corteDeCicloTrasExpiracion,
   resolverCondicionPrecioRemarketing,
   cancelarRemarketingPendientePorConversion,
 } = require("../services/openaiPrecioRemarketing");
@@ -71,7 +72,9 @@ let patches = [];
 let seguimientos = [];
 let conversiones = [];
 let marcasResetbot = [];
+let sesionesCiclo = [];
 let fallarLectura = false;
+let fallarLecturaSesiones = false;
 
 function ok(nombre) {
   passed += 1;
@@ -156,7 +159,9 @@ function instalarMock() {
   seguimientos = [];
   conversiones = [];
   marcasResetbot = [];
+  sesionesCiclo = [];
   fallarLectura = false;
+  fallarLecturaSesiones = false;
   createCalls = 0;
   lastMessages = null;
 
@@ -189,6 +194,50 @@ function instalarMock() {
       };
     }
     if (url.includes("/flow_sessions")) {
+      const esCiclo =
+        url.includes("flujo_id=eq.") && !url.includes("current_node_id=eq.resetbot");
+      if (esCiclo) {
+        if (
+          fallarLecturaSesiones === true ||
+          (fallarLecturaSesiones === "expiracion" && url.includes("status=eq.expired")) ||
+          (fallarLecturaSesiones === "posterior" && url.includes("started_at=gt."))
+        ) {
+          throw new Error("flow_sessions_no_disponible");
+        }
+        const flujo = q(url, "flujo_id");
+        let filas = sesionesCiclo.filter(
+          (row) =>
+            q(url, "usuario_id") === String(row.usuario_id) &&
+            q(url, "conexion_whatsapp_id") === String(row.conexion_whatsapp_id) &&
+            q(url, "cliente_numero") === String(row.cliente_numero) &&
+            flujo === String(row.flujo_id)
+        );
+        const status = q(url, "status");
+        if (status) filas = filas.filter((row) => status === String(row.status));
+        if (url.includes("expires_at=not.is.null")) {
+          filas = filas.filter(
+            (row) => row.expires_at != null && String(row.expires_at).trim() !== ""
+          );
+        }
+        const posterior = String(url).match(/(?:^|[?&])started_at=gt\.([^&]+)/);
+        if (posterior) {
+          const corte = Date.parse(decodeURIComponent(posterior[1]));
+          filas = filas.filter((row) => {
+            const inicio = Date.parse(row.started_at);
+            return Number.isFinite(corte) && Number.isFinite(inicio) && inicio > corte;
+          });
+          filas.sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
+        } else if (url.includes("order=expires_at.desc")) {
+          filas.sort((a, b) => {
+            const diff = Date.parse(b.expires_at) - Date.parse(a.expires_at);
+            if (diff !== 0) return diff;
+            return Date.parse(b.started_at) - Date.parse(a.started_at);
+          });
+        }
+        const limite = String(url).match(/(?:^|[?&])limit=(\d+)/);
+        const n = limite ? Number(limite[1]) : filas.length;
+        return { data: filas.slice(0, n) };
+      }
       const filas = marcasResetbot
         .filter(
           (row) =>
@@ -1503,11 +1552,723 @@ async function testCorteResetbot() {
   ok("resetbot. Un envío anterior no activa el precio; uno posterior confirmado sí");
 }
 
+function sesionCiclo(alcance, extra) {
+  return {
+    id: "ses-1",
+    usuario_id: alcance.usuarioId,
+    conexion_whatsapp_id: alcance.conexionWhatsappId,
+    cliente_numero: alcance.numero,
+    flujo_id: alcance.flujoId,
+    current_node_id: "nodo_inicio",
+    status: "active",
+    started_at: "2026-12-01T10:00:00.000Z",
+    expires_at: "2026-12-02T10:00:00.000Z",
+    ...extra,
+  };
+}
+
+function filaEnvio(alcance, extra) {
+  return {
+    id: "env-1",
+    usuario_id: alcance.usuarioId,
+    cliente_numero: alcance.numero,
+    conexion_whatsapp_id: alcance.conexionWhatsappId,
+    flujo_id: alcance.flujoId,
+    familia: "remarketing",
+    estado: "enviado",
+    enviado_en: "2026-12-01T12:00:00.000Z",
+    meta_message_id: "wamid.ciclo",
+    ...extra,
+  };
+}
+
+function corteConsultado(url) {
+  const match = String(url).match(/enviado_en=gt\.([^&]+)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+async function testCorteExpiracion() {
+  instalarMock();
+  const alcance = {
+    usuarioId: "11111111-1111-4111-8111-111111111111",
+    numero: "59170000000",
+    conexionWhatsappId: "22222222-2222-4222-8222-222222222222",
+    flujoId: "33333333-3333-4333-8333-333333333333",
+  };
+  const precio = "24 MXN";
+  const otroFlujo = "44444444-4444-4444-8444-444444444444";
+  const otraConexion = "55555555-5555-4555-8555-555555555555";
+  const otroNumero = "59171111111";
+
+  function marca(startedAt) {
+    return {
+      id: "marca-1",
+      usuario_id: alcance.usuarioId,
+      conexion_whatsapp_id: alcance.conexionWhatsappId,
+      cliente_numero: alcance.numero,
+      flujo_id: null,
+      current_node_id: "resetbot",
+      status: "cancelled",
+      started_at: startedAt,
+    };
+  }
+
+  async function decidirEnVivo(filas, convs) {
+    seguimientos = filas.map((row) => ({ ...row }));
+    conversiones = convs || [];
+    gets = [];
+    patches = [];
+    const antes = JSON.stringify(seguimientos);
+    const decision = await resolverCondicionPrecioRemarketing({
+      precio,
+      ...alcance,
+    });
+    assert.strictEqual(JSON.stringify(seguimientos), antes);
+    assert.strictEqual(patches.length, 0);
+    return decision;
+  }
+
+  function consultaCiclo() {
+    return gets.filter(
+      (url) =>
+        url.includes("/flow_sessions") &&
+        url.includes("flujo_id=eq.") &&
+        !url.includes("current_node_id=eq.resetbot")
+    );
+  }
+
+  function assertClavesSesion(url) {
+    assert.ok(url);
+    assert.ok(url.includes(`usuario_id=eq.${encodeURIComponent(alcance.usuarioId)}`));
+    assert.ok(
+      url.includes(`conexion_whatsapp_id=eq.${encodeURIComponent(alcance.conexionWhatsappId)}`)
+    );
+    assert.ok(url.includes(`cliente_numero=eq.${encodeURIComponent(alcance.numero)}`));
+    assert.ok(url.includes(`flujo_id=eq.${encodeURIComponent(alcance.flujoId)}`));
+    assert.ok(url.includes("limit=1"));
+    assert.ok(!url.includes("limit=20"));
+    assert.ok(!url.includes("current_node_id=eq.resetbot"));
+    assert.ok(!url.includes("flujo_id=is.null"));
+  }
+
+  function assertConsultaExpiracion() {
+    const url = consultaCiclo().find((item) => item.includes("status=eq.expired"));
+    assertClavesSesion(url);
+    assert.ok(url.includes("expires_at=not.is.null"));
+    assert.ok(url.includes("order=expires_at.desc,started_at.desc"));
+    assert.ok(url.includes("status,started_at,expires_at"));
+    return url;
+  }
+
+  function assertConsultaPosterior(expiresAtIso) {
+    const url = consultaCiclo().find((item) => item.includes("started_at=gt."));
+    assertClavesSesion(url);
+    assert.ok(url.includes("order=started_at.asc"));
+    assert.ok(!url.includes("status=eq."));
+    const gt = decodeURIComponent(url.match(/started_at=gt\.([^&]+)/)[1]);
+    assert.strictEqual(gt, expiresAtIso);
+    return url;
+  }
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "ciclo-original",
+      status: "active",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "2026-12-02T10:00:00.000Z",
+    }),
+  ];
+  const original = filaEnvio(alcance, { id: "rm-original" });
+  const enCiclo = await decidirEnVivo([original]);
+  assert.strictEqual(enCiclo.aplica, true);
+  assert.strictEqual(enCiclo.motivo, "oferta_vigente");
+  assert.strictEqual(enCiclo.envio.id, "rm-original");
+  assert.ok(enCiclo.instruccion.includes("24 MXN"));
+  assertConsultaExpiracion();
+  assert.strictEqual(consultaCiclo().some((url) => url.includes("started_at=gt.")), false);
+  assert.ok(!consultasSeguimiento()[0].includes("enviado_en=gt."));
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  assert.strictEqual(seguimientos[0].meta_message_id, "wamid.ciclo");
+  ok("1. Remarketing enviado en el ciclo original activa el precio promocional");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "ciclo-expirado",
+      status: "expired",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "2026-12-02T10:00:00.000Z",
+      current_node_id: "nodo_rm",
+    }),
+    sesionCiclo(alcance, {
+      id: "ciclo-nuevo",
+      status: "active",
+      started_at: "2026-12-03T10:00:00.000Z",
+      expires_at: "2026-12-04T10:00:00.000Z",
+    }),
+  ];
+  const viejo = filaEnvio(alcance, {
+    id: "rm-viejo",
+    enviado_en: "2026-12-01T12:00:00.000Z",
+    meta_message_id: "wamid.viejo",
+  });
+  const nuevoCiclo = await decidirEnVivo([viejo]);
+  assert.strictEqual(nuevoCiclo.aplica, false);
+  assert.strictEqual(nuevoCiclo.motivo, "envio_no_confirmado");
+  assert.strictEqual(nuevoCiclo.instruccion, "");
+  assert.strictEqual(
+    corteConsultado(consultasSeguimiento()[0]),
+    "2026-12-03T10:00:00.000Z"
+  );
+  assert.ok(consultasSeguimiento()[0].includes("familia=eq.remarketing"));
+  assert.ok(consultasSeguimiento()[0].includes("estado=eq.enviado"));
+  assert.ok(consultasSeguimiento()[0].includes("meta_message_id=not.is.null"));
+  assertConsultaExpiracion();
+  assertConsultaPosterior("2026-12-02T10:00:00.000Z");
+  ok("2. Expiración y ciclo nuevo: el Remarketing anterior no activa el precio");
+
+  assert.strictEqual(seguimientos[0].id, "rm-viejo");
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  assert.strictEqual(seguimientos[0].meta_message_id, "wamid.viejo");
+  assert.strictEqual(seguimientos[0].enviado_en, "2026-12-01T12:00:00.000Z");
+  assert.strictEqual(patches.length, 0);
+  ok("3. El envío antiguo sigue conservado");
+
+  const confirmado = await decidirEnVivo([
+    viejo,
+    filaEnvio(alcance, {
+      id: "rm-nuevo",
+      enviado_en: "2026-12-03T12:00:00.000Z",
+      meta_message_id: "wamid.nuevo",
+    }),
+  ]);
+  assert.strictEqual(confirmado.aplica, true);
+  assert.strictEqual(confirmado.motivo, "oferta_vigente");
+  assert.strictEqual(confirmado.envio.id, "rm-nuevo");
+  assert.ok(confirmado.instruccion.includes("24 MXN"));
+  assert.strictEqual(seguimientos.find((row) => row.id === "rm-viejo").estado, "enviado");
+  ok("4. Un Remarketing confirmado después del ciclo nuevo activa el precio");
+
+  const enHueco = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-hueco",
+      enviado_en: "2026-12-02T18:00:00.000Z",
+      meta_message_id: "wamid.hueco",
+    }),
+  ]);
+  assert.strictEqual(enHueco.aplica, false);
+  assert.strictEqual(enHueco.motivo, "envio_no_confirmado");
+  assert.strictEqual(enHueco.instruccion, "");
+  assert.strictEqual(
+    corteConsultado(consultasSeguimiento()[0]),
+    "2026-12-03T10:00:00.000Z"
+  );
+  assert.notStrictEqual(corteConsultado(consultasSeguimiento()[0]), "2026-12-02T10:00:00.000Z");
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  ok("5. Un envío entre la expiración y el inicio del ciclo nuevo no activa el precio");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "c1-expired",
+      status: "expired",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "2026-12-02T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "c2-finished",
+      status: "finished",
+      started_at: "2026-12-03T10:00:00.000Z",
+      expires_at: "2026-12-04T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "c3-active",
+      status: "active",
+      started_at: "2026-12-05T10:00:00.000Z",
+      expires_at: "2026-12-06T10:00:00.000Z",
+    }),
+  ];
+  const trasFinishedPermanente = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-ciclo-1",
+      enviado_en: "2026-12-01T12:00:00.000Z",
+      meta_message_id: "wamid.ciclo-1",
+    }),
+  ]);
+  assert.strictEqual(trasFinishedPermanente.aplica, false);
+  assert.strictEqual(trasFinishedPermanente.motivo, "envio_no_confirmado");
+  assert.strictEqual(trasFinishedPermanente.instruccion, "");
+  assert.strictEqual(corteConsultado(consultasSeguimiento()[0]), "2026-12-03T10:00:00.000Z");
+  assertConsultaPosterior("2026-12-02T10:00:00.000Z");
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  assert.strictEqual(seguimientos[0].meta_message_id, "wamid.ciclo-1");
+  assert.strictEqual(
+    corteDeCicloTrasExpiracion(sesionesCiclo, alcance).corteMs,
+    Date.parse("2026-12-03T10:00:00.000Z")
+  );
+  ok("3-4. Ciclo 2 finished y ciclo 3 active no reactivan el Remarketing del ciclo 1");
+
+  const promoEnCiclo3 = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-ciclo-1",
+      enviado_en: "2026-12-01T12:00:00.000Z",
+      meta_message_id: "wamid.ciclo-1",
+    }),
+    filaEnvio(alcance, {
+      id: "rm-ciclo-2",
+      enviado_en: "2026-12-03T12:00:00.000Z",
+      meta_message_id: "wamid.ciclo-2",
+    }),
+  ]);
+  assert.strictEqual(promoEnCiclo3.aplica, true);
+  assert.strictEqual(promoEnCiclo3.motivo, "oferta_vigente");
+  assert.strictEqual(promoEnCiclo3.envio.id, "rm-ciclo-2");
+  assert.ok(promoEnCiclo3.instruccion.includes("24 MXN"));
+  assert.strictEqual(seguimientos.find((row) => row.id === "rm-ciclo-1").estado, "enviado");
+  ok("5b. Un Remarketing posterior al corte del ciclo 2 activa el precio en el ciclo 3");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "ciclo-finished",
+      status: "finished",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "2026-12-02T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "ciclo-reingreso",
+      status: "active",
+      started_at: "2026-12-05T10:00:00.000Z",
+      expires_at: "2026-12-06T10:00:00.000Z",
+    }),
+  ];
+  const trasFinished = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-finished",
+      enviado_en: "2026-12-01T12:00:00.000Z",
+      meta_message_id: "wamid.finished",
+    }),
+  ]);
+  assert.strictEqual(trasFinished.aplica, true);
+  assert.strictEqual(trasFinished.motivo, "oferta_vigente");
+  assert.strictEqual(trasFinished.envio.id, "rm-finished");
+  assert.ok(!consultasSeguimiento()[0].includes("enviado_en=gt."));
+  assert.strictEqual(consultaCiclo().some((url) => url.includes("started_at=gt.")), false);
+  assert.strictEqual(
+    corteDeCicloTrasExpiracion(sesionesCiclo, alcance).corteMs,
+    null
+  );
+  ok("6. Reingreso después de finished, sin expiración, conserva el precio");
+
+  sesionesCiclo = [];
+  marcasResetbot = [marca("2026-12-05T00:00:00.000Z")];
+  const trasReset = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-antes-reset",
+      enviado_en: "2026-12-01T12:00:00.000Z",
+      meta_message_id: "wamid.antes-reset",
+    }),
+  ]);
+  assert.strictEqual(trasReset.aplica, false);
+  assert.strictEqual(trasReset.motivo, "envio_no_confirmado");
+  assert.strictEqual(trasReset.instruccion, "");
+  assert.strictEqual(corteConsultado(consultasSeguimiento()[0]), "2026-12-05T00:00:00.000Z");
+  assert.ok(
+    gets.some(
+      (url) =>
+        url.includes("/flow_sessions") && url.includes("current_node_id=eq.resetbot")
+    )
+  );
+  ok("7. RESETBOT posterior al envío deja el precio normal");
+
+  const despuesReset = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-despues-reset",
+      enviado_en: "2026-12-06T12:00:00.000Z",
+      meta_message_id: "wamid.despues-reset",
+    }),
+  ]);
+  assert.strictEqual(despuesReset.aplica, true);
+  assert.strictEqual(despuesReset.motivo, "oferta_vigente");
+  assert.strictEqual(despuesReset.envio.id, "rm-despues-reset");
+  assert.ok(despuesReset.instruccion.includes("24 MXN"));
+  ok("8. RESETBOT y un envío confirmado posterior activan el precio");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "ciclo-expirado",
+      status: "expired",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "2026-12-02T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "ciclo-nuevo",
+      status: "active",
+      started_at: "2026-12-03T10:00:00.000Z",
+      expires_at: "2026-12-04T10:00:00.000Z",
+    }),
+  ];
+  marcasResetbot = [marca("2026-12-03T18:00:00.000Z")];
+  const entreCortes = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-entre-cortes",
+      enviado_en: "2026-12-03T12:00:00.000Z",
+      meta_message_id: "wamid.entre",
+    }),
+  ]);
+  assert.strictEqual(entreCortes.aplica, false);
+  assert.strictEqual(corteConsultado(consultasSeguimiento()[0]), "2026-12-03T18:00:00.000Z");
+  const trasAmbos = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-tras-ambos",
+      enviado_en: "2026-12-03T19:00:00.000Z",
+      meta_message_id: "wamid.ambos",
+    }),
+  ]);
+  assert.strictEqual(trasAmbos.aplica, true);
+  assert.strictEqual(trasAmbos.envio.id, "rm-tras-ambos");
+  ok("7-8. El corte efectivo es el más reciente entre RESETBOT y el ciclo nuevo");
+
+  marcasResetbot = [];
+  const cerrada = await decidirEnVivo(
+    [
+      filaEnvio(alcance, {
+        id: "rm-vigente",
+        enviado_en: "2026-12-03T12:00:00.000Z",
+        meta_message_id: "wamid.vigente",
+      }),
+    ],
+    [
+      {
+        id: "compra-nueva",
+        usuario_id: alcance.usuarioId,
+        cliente_numero: alcance.numero,
+        conexion_whatsapp_id: alcance.conexionWhatsappId,
+        flujo_id: "otro-flujo-compra",
+        creado_en: "2026-12-03T15:00:00.000Z",
+      },
+    ]
+  );
+  assert.strictEqual(cerrada.aplica, false);
+  assert.strictEqual(cerrada.motivo, "conversion_posterior");
+  assert.ok(cerrada.instruccion.includes("cierre de Precio Remarketing"));
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  ok("9. Una compra posterior al envío vigente cierra la oferta");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "ciclo-propio",
+      status: "active",
+      started_at: "2026-12-01T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "expirado-ajeno",
+      flujo_id: otroFlujo,
+      status: "expired",
+      started_at: "2026-12-01T09:00:00.000Z",
+      expires_at: "2026-12-01T11:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "activo-ajeno",
+      flujo_id: otroFlujo,
+      status: "active",
+      started_at: "2026-12-06T10:00:00.000Z",
+      expires_at: "2026-12-07T10:00:00.000Z",
+    }),
+  ];
+  const otroFlujoDecision = await decidirEnVivo([
+    filaEnvio(alcance, { id: "rm-propio", meta_message_id: "wamid.propio" }),
+    filaEnvio(alcance, {
+      id: "rm-otro-flujo",
+      flujo_id: otroFlujo,
+      enviado_en: "2026-12-06T12:00:00.000Z",
+      meta_message_id: "wamid.otro-flujo",
+    }),
+  ]);
+  assert.strictEqual(otroFlujoDecision.aplica, true);
+  assert.strictEqual(otroFlujoDecision.envio.id, "rm-propio");
+  assert.ok(!consultasSeguimiento()[0].includes("enviado_en=gt."));
+  assert.ok(
+    consultaCiclo()[0].includes(`flujo_id=eq.${encodeURIComponent(alcance.flujoId)}`)
+  );
+  assert.ok(!consultaCiclo()[0].includes(`flujo_id=eq.${encodeURIComponent(otroFlujo)}`));
+  ok("10. Otro flujo no hereda el corte");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "ciclo-propio",
+      status: "active",
+      started_at: "2026-12-01T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "expirado-otro-cliente",
+      cliente_numero: otroNumero,
+      status: "expired",
+      started_at: "2026-12-01T09:00:00.000Z",
+      expires_at: "2026-12-01T11:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "activo-otro-cliente",
+      cliente_numero: otroNumero,
+      status: "active",
+      started_at: "2026-12-06T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "expirado-otra-conexion",
+      conexion_whatsapp_id: otraConexion,
+      status: "expired",
+      started_at: "2026-12-01T09:00:00.000Z",
+      expires_at: "2026-12-01T11:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "activo-otra-conexion",
+      conexion_whatsapp_id: otraConexion,
+      status: "active",
+      started_at: "2026-12-06T10:00:00.000Z",
+    }),
+  ];
+  const ajenos = await decidirEnVivo([
+    filaEnvio(alcance, { id: "rm-propio", meta_message_id: "wamid.propio" }),
+  ]);
+  assert.strictEqual(ajenos.aplica, true);
+  assert.strictEqual(ajenos.envio.id, "rm-propio");
+  assert.ok(!consultasSeguimiento()[0].includes("enviado_en=gt."));
+  const urlAjenos = assertConsultaExpiracion();
+  assert.ok(!urlAjenos.includes(`cliente_numero=eq.${encodeURIComponent(otroNumero)}`));
+  assert.ok(!urlAjenos.includes(`conexion_whatsapp_id=eq.${encodeURIComponent(otraConexion)}`));
+  ok("11. Otro cliente y otra conexión no heredan el corte");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "exp-1",
+      status: "expired",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "2026-12-02T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "exp-2",
+      status: "expired",
+      started_at: "2026-12-03T10:00:00.000Z",
+      expires_at: "2026-12-04T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "ciclo-3",
+      status: "active",
+      started_at: "2026-12-05T10:00:00.000Z",
+      expires_at: "2026-12-06T10:00:00.000Z",
+    }),
+  ];
+  const tercerCiclo = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-primero",
+      enviado_en: "2026-12-01T12:00:00.000Z",
+      meta_message_id: "wamid.primero",
+    }),
+    filaEnvio(alcance, {
+      id: "rm-intermedio",
+      enviado_en: "2026-12-03T15:00:00.000Z",
+      meta_message_id: "wamid.intermedio",
+    }),
+  ]);
+  assert.strictEqual(tercerCiclo.aplica, false);
+  assert.strictEqual(tercerCiclo.motivo, "envio_no_confirmado");
+  assert.strictEqual(corteConsultado(consultasSeguimiento()[0]), "2026-12-05T10:00:00.000Z");
+  assert.strictEqual(seguimientos.find((row) => row.id === "rm-intermedio").estado, "enviado");
+  const tercerConNuevo = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-intermedio",
+      enviado_en: "2026-12-03T15:00:00.000Z",
+      meta_message_id: "wamid.intermedio",
+    }),
+    filaEnvio(alcance, {
+      id: "rm-tercero",
+      enviado_en: "2026-12-05T12:00:00.000Z",
+      meta_message_id: "wamid.tercero",
+    }),
+  ]);
+  assert.strictEqual(tercerConNuevo.aplica, true);
+  assert.strictEqual(tercerConNuevo.envio.id, "rm-tercero");
+  assertConsultaPosterior("2026-12-04T10:00:00.000Z");
+  ok("12. Dos expiraciones: el envío del ciclo intermedio no activa el tercero");
+
+  const muchas = [
+    sesionCiclo(alcance, {
+      id: "exp-antigua",
+      status: "expired",
+      started_at: "2026-10-01T10:00:00.000Z",
+      expires_at: "2026-10-02T10:00:00.000Z",
+    }),
+  ];
+  for (let i = 0; i < 24; i += 1) {
+    const dia = String(3 + i).padStart(2, "0");
+    muchas.push(
+      sesionCiclo(alcance, {
+        id: "intermedia-" + i,
+        status: i === 23 ? "active" : "finished",
+        started_at: "2026-10-" + dia + "T10:00:00.000Z",
+        expires_at: "2026-10-" + dia + "T18:00:00.000Z",
+      })
+    );
+  }
+  sesionesCiclo = muchas;
+  const cortePrimero = "2026-10-03T10:00:00.000Z";
+  const conHistorialLargo = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-antes-de-veinte",
+      enviado_en: "2026-10-01T12:00:00.000Z",
+      meta_message_id: "wamid.antes-de-veinte",
+    }),
+  ]);
+  assert.strictEqual(conHistorialLargo.aplica, false);
+  assert.strictEqual(corteConsultado(consultasSeguimiento()[0]), cortePrimero);
+  assertConsultaPosterior("2026-10-02T10:00:00.000Z");
+  assert.ok(!consultaCiclo().some((url) => url.includes("limit=20")));
+  const despuesDelPiso = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-despues-del-piso",
+      enviado_en: "2026-10-03T12:00:00.000Z",
+      meta_message_id: "wamid.despues-del-piso",
+    }),
+  ]);
+  assert.strictEqual(despuesDelPiso.aplica, true);
+  assert.strictEqual(despuesDelPiso.envio.id, "rm-despues-del-piso");
+  ok("9. Más de 20 sesiones no ocultan la última expiración ni el primer ciclo posterior");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "marca-cancelada",
+      flujo_id: alcance.flujoId,
+      status: "cancelled",
+      current_node_id: "resetbot",
+      started_at: "2026-12-04T10:00:00.000Z",
+      expires_at: null,
+    }),
+    sesionCiclo(alcance, {
+      id: "ciclo-tras-cancel",
+      status: "active",
+      current_node_id: "nodo_inicio",
+      started_at: "2026-12-04T11:00:00.000Z",
+      expires_at: "2026-12-05T11:00:00.000Z",
+    }),
+    {
+      id: "marca-sin-flujo",
+      usuario_id: alcance.usuarioId,
+      conexion_whatsapp_id: alcance.conexionWhatsappId,
+      cliente_numero: alcance.numero,
+      flujo_id: null,
+      current_node_id: "resetbot",
+      status: "cancelled",
+      started_at: "2026-12-04T10:30:00.000Z",
+      expires_at: null,
+    },
+  ];
+  marcasResetbot = [];
+  const noEsExpiracion = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-previo",
+      enviado_en: "2026-12-01T12:00:00.000Z",
+      meta_message_id: "wamid.previo",
+    }),
+  ]);
+  assert.strictEqual(noEsExpiracion.aplica, true);
+  assert.strictEqual(noEsExpiracion.motivo, "oferta_vigente");
+  assert.ok(!consultasSeguimiento()[0].includes("enviado_en=gt."));
+  assert.strictEqual(corteDeCicloTrasExpiracion(sesionesCiclo, alcance).corteMs, null);
+  ok("13. Una sesión cancelled de RESETBOT no se toma como expiración");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "ciclo-original",
+      status: "active",
+      started_at: "2026-12-01T10:00:00.000Z",
+    }),
+  ];
+  marcasResetbot = [];
+  fallarLecturaSesiones = true;
+  const avisos = [];
+  const warn = console.warn;
+  console.warn = (...args) => {
+    avisos.push(args.map((item) => String(item && item.message ? item.message : item)).join(" "));
+  };
+  let fallida;
+  try {
+    fallida = await decidirEnVivo([
+      filaEnvio(alcance, {
+        id: "rm-sin-validar",
+        enviado_en: "2026-12-01T12:00:00.000Z",
+        meta_message_id: "wamid.sin-validar",
+      }),
+    ]);
+  } finally {
+    console.warn = warn;
+    fallarLecturaSesiones = false;
+  }
+  assert.strictEqual(fallida.aplica, false);
+  assert.strictEqual(fallida.motivo, "error_consulta");
+  assert.strictEqual(fallida.instruccion, "");
+  assert.strictEqual(consultasSeguimiento().length, 0);
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  assert.strictEqual(seguimientos[0].meta_message_id, "wamid.sin-validar");
+  assert.ok(
+    avisos.some((texto) =>
+      texto.includes("no se pudo leer la última expiración en flow_sessions")
+    )
+  );
+  assert.strictEqual(consultaCiclo().some((url) => url.includes("started_at=gt.")), false);
+  ok("14. Si falla la consulta de la última expiración no se concede la promoción");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "exp-para-fallo",
+      status: "expired",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "2026-12-02T10:00:00.000Z",
+    }),
+    sesionCiclo(alcance, {
+      id: "posterior-para-fallo",
+      status: "finished",
+      started_at: "2026-12-03T10:00:00.000Z",
+      expires_at: "2026-12-04T10:00:00.000Z",
+    }),
+  ];
+  fallarLecturaSesiones = "posterior";
+  const avisosPosteriores = [];
+  console.warn = (...args) => {
+    avisosPosteriores.push(
+      args.map((item) => String(item && item.message ? item.message : item)).join(" ")
+    );
+  };
+  let fallidaPosterior;
+  try {
+    fallidaPosterior = await decidirEnVivo([
+      filaEnvio(alcance, {
+        id: "rm-posterior-no-validado",
+        enviado_en: "2026-12-03T12:00:00.000Z",
+        meta_message_id: "wamid.posterior-no-validado",
+      }),
+    ]);
+  } finally {
+    console.warn = warn;
+    fallarLecturaSesiones = false;
+  }
+  assert.strictEqual(fallidaPosterior.aplica, false);
+  assert.strictEqual(fallidaPosterior.motivo, "error_consulta");
+  assert.strictEqual(fallidaPosterior.instruccion, "");
+  assert.strictEqual(consultasSeguimiento().length, 0);
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  assert.ok(consultaCiclo().some((url) => url.includes("status=eq.expired")));
+  assert.ok(consultaCiclo().some((url) => url.includes("started_at=gt.")));
+  assert.ok(
+    avisosPosteriores.some((texto) =>
+      texto.includes("no se pudo leer la primera sesión posterior a la expiración")
+    )
+  );
+  ok("14b. Si falla la consulta de la sesión posterior no se concede la promoción");
+}
+
 async function main() {
   try {
     await testDecisiones();
     await testConsultasYRespuesta();
     await testCorteResetbot();
+    await testCorteExpiracion();
     await testPrioridadAbsoluta();
     await testCierreOferta();
     await testCancelacionPorCompra();
