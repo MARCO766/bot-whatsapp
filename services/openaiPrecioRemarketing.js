@@ -3,9 +3,11 @@
  * Solo lectura de seguimientos_v2 (familia remarketing, estado enviado,
  * meta_message_id presente y enviado_en posterior al corte efectivo),
  * de la marca RESETBOT y de flow_sessions del mismo flujo.
- * El corte efectivo es el más reciente entre RESETBOT y el started_at
- * de la primera sesión posterior a la última expiración real. Ese piso
- * se mantiene aunque el ciclo siguiente pase a finished.
+ * El corte efectivo es el más reciente entre RESETBOT y el piso del
+ * ciclo. Ese piso es el started_at de la primera sesión posterior a la
+ * última expiración real, o el expires_at de esa expiración si el ciclo
+ * siguiente todavía no existe. El started_at se mantiene aunque el
+ * ciclo pase a finished.
  * También lee crm_conversiones. No reescribe el prompt ni el historial.
  */
 const axios = require("axios");
@@ -24,6 +26,7 @@ const TABLA_CONVERSIONES = "crm_conversiones";
 const TABLA_SESIONES = "flow_sessions";
 const PRECIO_MAX = 160;
 const STATUS_EXPIRED = "expired";
+const TIMEOUT_SESIONES_MS = 2000;
 
 const SELECT_ENVIO =
   "id,usuario_id,cliente_numero,conexion_whatsapp_id,flujo_id,familia,estado,enviado_en,meta_message_id";
@@ -85,8 +88,8 @@ function metaMessageIdPresente(row) {
 
 /**
  * corteMs es el corte efectivo: el más reciente entre started_at de
- * RESETBOT y el started_at de la primera sesión posterior a la última
- * expiración real. Ese piso permanece aunque esa sesión ya esté finished.
+ * RESETBOT y el piso de la última expiración real. Ese piso es el
+ * started_at del ciclo posterior, o expires_at si ese ciclo no existe.
  * null conserva el comportamiento sin corte: no hay filtro temporal.
  * Un envío con enviado_en anterior o igual al corte no es evidencia.
  */
@@ -143,31 +146,37 @@ function maximoCorteMs(corteResetbotMs, corteExpiracionMs) {
 }
 
 /**
- * Piso permanente: started_at de la primera sesión del mismo flujo
- * cuyo inicio es posterior al expires_at de la última fila expired.
- * No exige que esa sesión siga active. Una finished, un ciclo posterior
- * o más filas intermedias no mueven el piso. Sin expires_at comparable
- * no se inventa un corte. Una cancelled de RESETBOT no es expiración.
+ * Piso de la última expiración real del mismo flujo.
+ * Si hay una sesión posterior, el piso es su started_at y no se mueve
+ * porque esa sesión pase a finished. Sin sesión posterior, el piso es
+ * el expires_at de la última expiración: el envío anterior no vuelve a
+ * habilitar la promoción antes del siguiente ingreso. Sin expires_at
+ * comparable no se inventa un corte. Una cancelled de RESETBOT no es
+ * expiración.
  */
 function corteDeCicloTrasExpiracion(filas, alcance) {
   const propias = (Array.isArray(filas) ? filas : [])
     .filter((row) => mismaSesionFlujo(row, alcance))
-    .filter((row) => textoId(row.current_node_id) !== "resetbot")
-    .map((row) => ({ row, inicio: fechaMs(row.started_at) }))
-    .filter((item) => item.inicio != null);
+    .filter((row) => textoId(row.current_node_id) !== "resetbot");
 
   const expiradas = propias
-    .filter((item) => textoId(item.row.status) === STATUS_EXPIRED)
-    .map((item) => ({ ...item, exp: fechaMs(item.row.expires_at) }))
-    .filter((item) => item.exp != null);
+    .map((row) => ({
+      row,
+      inicio: fechaMs(row.started_at),
+      exp: fechaMs(row.expires_at),
+    }))
+    .filter((item) => textoId(item.row.status) === STATUS_EXPIRED && item.exp != null);
   if (!expiradas.length) return { corteMs: null, iso: null };
 
-  expiradas.sort((a, b) => b.exp - a.exp || b.inicio - a.inicio);
+  expiradas.sort((a, b) => b.exp - a.exp || (b.inicio || 0) - (a.inicio || 0));
   const ultima = expiradas[0];
   const posterior = propias
-    .filter((item) => item.inicio > ultima.exp)
+    .map((row) => ({ row, inicio: fechaMs(row.started_at) }))
+    .filter((item) => item.inicio != null && item.inicio > ultima.exp)
     .sort((a, b) => a.inicio - b.inicio)[0];
-  if (!posterior) return { corteMs: null, iso: null };
+  if (!posterior) {
+    return { corteMs: ultima.exp, iso: new Date(ultima.exp).toISOString() };
+  }
 
   return {
     corteMs: posterior.inicio,
@@ -247,8 +256,8 @@ function resultado(parcial) {
  * flujo, cliente y conexión, con meta_message_id, y ninguna conversión
  * del mismo usuario, cliente y conexión con creado_en igual o posterior
  * a enviado_en. El envío tiene que ser posterior al corte efectivo: el
- * más reciente entre RESETBOT y la primera sesión posterior a la
- * última expiración real. Si esa conversión existe, la oferta no aplica y la
+ * más reciente entre RESETBOT y el piso de la última expiración real.
+ * Si esa conversión existe, la oferta no aplica y la
  * instrucción de cierre solo viaja en la llamada. No reescribe el
  * prompt ni el historial.
  */
@@ -359,7 +368,10 @@ async function listarUltimaExpiracionFlujo(alcance) {
     `&select=${SELECT_SESION}` +
     `&order=expires_at.desc,started_at.desc&limit=1`;
 
-  const response = await axios.get(url, { headers: headers() });
+  const response = await axios.get(url, {
+    headers: headers(),
+    timeout: TIMEOUT_SESIONES_MS,
+  });
   return filasDe(response.data);
 }
 
@@ -370,7 +382,10 @@ async function listarPrimeraSesionPosterior(alcance, expiresAtIso) {
     `&select=${SELECT_SESION}` +
     `&order=started_at.asc&limit=1`;
 
-  const response = await axios.get(url, { headers: headers() });
+  const response = await axios.get(url, {
+    headers: headers(),
+    timeout: TIMEOUT_SESIONES_MS,
+  });
   return filasDe(response.data);
 }
 
@@ -462,8 +477,20 @@ async function resolverCondicionPrecioRemarketing({
 
   const expiracion = filasDe(expiradas)[0] || null;
   const expMs = expiracion ? fechaMs(expiracion.expires_at) : null;
+  if (expiracion && expMs == null) {
+    console.warn(
+      "[PRECIO_REMARKETING] expires_at de la última expiración no es comparable; no se aplica el precio promocional"
+    );
+    return resultado({
+      motivo: "error_consulta",
+      consultado: true,
+      precio: precioNorm,
+    });
+  }
+
   let posterior = null;
-  if (expiracion && expMs != null) {
+  let falloPosterior = false;
+  if (expiracion) {
     try {
       const posteriores = await listarPrimeraSesionPosterior(
         alcance,
@@ -471,20 +498,16 @@ async function resolverCondicionPrecioRemarketing({
       );
       posterior = filasDe(posteriores)[0] || null;
     } catch (error) {
+      falloPosterior = true;
       console.warn(
-        "[PRECIO_REMARKETING] no se pudo leer la primera sesión posterior a la expiración; no se aplica el precio promocional",
+        "[PRECIO_REMARKETING] no se pudo leer la primera sesión posterior a la expiración; se usa expires_at como piso",
         error?.response?.data || error?.message || error
       );
-      return resultado({
-        motivo: "error_consulta",
-        consultado: true,
-        precio: precioNorm,
-      });
     }
   }
 
   const ciclo = corteDeCicloTrasExpiracion(
-    [expiracion, posterior].filter(Boolean),
+    falloPosterior ? [expiracion] : [expiracion, posterior].filter(Boolean),
     alcance
   );
   const corteEfectivoMs = maximoCorteMs(corte.corteMs, ciclo.corteMs);

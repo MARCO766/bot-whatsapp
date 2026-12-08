@@ -68,6 +68,7 @@ const ENVIADO_EN = "2026-12-01T12:00:00.000Z";
 
 let passed = 0;
 let gets = [];
+let configsGet = [];
 let patches = [];
 let seguimientos = [];
 let conversiones = [];
@@ -155,6 +156,7 @@ function assertInstruccionesExcluyentes(messages) {
 
 function instalarMock() {
   gets = [];
+  configsGet = [];
   patches = [];
   seguimientos = [];
   conversiones = [];
@@ -165,8 +167,9 @@ function instalarMock() {
   createCalls = 0;
   lastMessages = null;
 
-  axios.get = async (url) => {
+  axios.get = async (url, config) => {
     gets.push(url);
+    configsGet.push(config || {});
     if (fallarLectura && (url.includes("/seguimientos_v2") || url.includes("/crm_conversiones"))) {
       throw new Error("supabase_no_disponible");
     }
@@ -1617,6 +1620,7 @@ async function testCorteExpiracion() {
     seguimientos = filas.map((row) => ({ ...row }));
     conversiones = convs || [];
     gets = [];
+    configsGet = [];
     patches = [];
     const antes = JSON.stringify(seguimientos);
     const decision = await resolverCondicionPrecioRemarketing({
@@ -1657,6 +1661,7 @@ async function testCorteExpiracion() {
     assert.ok(url.includes("expires_at=not.is.null"));
     assert.ok(url.includes("order=expires_at.desc,started_at.desc"));
     assert.ok(url.includes("status,started_at,expires_at"));
+    assert.strictEqual(configsGet[gets.indexOf(url)].timeout, 2000);
     return url;
   }
 
@@ -1667,6 +1672,7 @@ async function testCorteExpiracion() {
     assert.ok(!url.includes("status=eq."));
     const gt = decodeURIComponent(url.match(/started_at=gt\.([^&]+)/)[1]);
     assert.strictEqual(gt, expiresAtIso);
+    assert.strictEqual(configsGet[gets.indexOf(url)].timeout, 2000);
     return url;
   }
 
@@ -1765,6 +1771,45 @@ async function testCorteExpiracion() {
   assert.notStrictEqual(corteConsultado(consultasSeguimiento()[0]), "2026-12-02T10:00:00.000Z");
   assert.strictEqual(seguimientos[0].estado, "enviado");
   ok("5. Un envío entre la expiración y el inicio del ciclo nuevo no activa el precio");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "solo-expirada",
+      status: "expired",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "2026-12-02T10:00:00.000Z",
+    }),
+  ];
+  const antesDelReingreso = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-antes-de-reingresar",
+      enviado_en: "2026-12-01T12:00:00.000Z",
+      meta_message_id: "wamid.antes-de-reingresar",
+    }),
+  ]);
+  assert.strictEqual(antesDelReingreso.aplica, false);
+  assert.strictEqual(antesDelReingreso.motivo, "envio_no_confirmado");
+  assert.strictEqual(antesDelReingreso.instruccion, "");
+  assert.strictEqual(
+    corteConsultado(consultasSeguimiento()[0]),
+    "2026-12-02T10:00:00.000Z"
+  );
+  assertConsultaPosterior("2026-12-02T10:00:00.000Z");
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  assert.strictEqual(
+    corteDeCicloTrasExpiracion(sesionesCiclo, alcance).corteMs,
+    Date.parse("2026-12-02T10:00:00.000Z")
+  );
+  const igualAExpires = await decidirEnVivo([
+    filaEnvio(alcance, {
+      id: "rm-igual-expires",
+      enviado_en: "2026-12-02T10:00:00.000Z",
+      meta_message_id: "wamid.igual-expires",
+    }),
+  ]);
+  assert.strictEqual(igualAExpires.aplica, false);
+  assert.strictEqual(igualAExpires.motivo, "envio_no_confirmado");
+  ok("5c. Sin sesión posterior el piso es expires_at y el envío anterior no habilita el precio");
 
   sesionesCiclo = [
     sesionCiclo(alcance, {
@@ -2088,42 +2133,43 @@ async function testCorteExpiracion() {
   assertConsultaPosterior("2026-12-04T10:00:00.000Z");
   ok("12. Dos expiraciones: el envío del ciclo intermedio no activa el tercero");
 
-  const muchas = [
-    sesionCiclo(alcance, {
-      id: "exp-antigua",
-      status: "expired",
-      started_at: "2026-10-01T10:00:00.000Z",
-      expires_at: "2026-10-02T10:00:00.000Z",
-    }),
-  ];
-  for (let i = 0; i < 24; i += 1) {
-    const dia = String(3 + i).padStart(2, "0");
+  const muchas = [];
+  for (let i = 0; i < 22; i += 1) {
     muchas.push(
       sesionCiclo(alcance, {
-        id: "intermedia-" + i,
-        status: i === 23 ? "active" : "finished",
-        started_at: "2026-10-" + dia + "T10:00:00.000Z",
-        expires_at: "2026-10-" + dia + "T18:00:00.000Z",
+        id: "exp-" + i,
+        status: "expired",
+        started_at: new Date(Date.UTC(2026, 0, 1 + i, 10)).toISOString(),
+        expires_at: new Date(Date.UTC(2026, 0, 2 + i, 10)).toISOString(),
       })
     );
   }
+  const ultimaExpiracion = "2026-01-23T10:00:00.000Z";
+  const inicioTrasVeintiuna = "2026-01-24T10:00:00.000Z";
+  muchas.push(
+    sesionCiclo(alcance, {
+      id: "ciclo-tras-veintiuna",
+      status: "active",
+      started_at: inicioTrasVeintiuna,
+      expires_at: "2026-01-25T10:00:00.000Z",
+    })
+  );
   sesionesCiclo = muchas;
-  const cortePrimero = "2026-10-03T10:00:00.000Z";
   const conHistorialLargo = await decidirEnVivo([
     filaEnvio(alcance, {
       id: "rm-antes-de-veinte",
-      enviado_en: "2026-10-01T12:00:00.000Z",
+      enviado_en: "2026-01-22T12:00:00.000Z",
       meta_message_id: "wamid.antes-de-veinte",
     }),
   ]);
   assert.strictEqual(conHistorialLargo.aplica, false);
-  assert.strictEqual(corteConsultado(consultasSeguimiento()[0]), cortePrimero);
-  assertConsultaPosterior("2026-10-02T10:00:00.000Z");
+  assert.strictEqual(corteConsultado(consultasSeguimiento()[0]), inicioTrasVeintiuna);
+  assertConsultaPosterior(ultimaExpiracion);
   assert.ok(!consultaCiclo().some((url) => url.includes("limit=20")));
   const despuesDelPiso = await decidirEnVivo([
     filaEnvio(alcance, {
       id: "rm-despues-del-piso",
-      enviado_en: "2026-10-03T12:00:00.000Z",
+      enviado_en: "2026-01-24T12:00:00.000Z",
       meta_message_id: "wamid.despues-del-piso",
     }),
   ]);
@@ -2235,23 +2281,37 @@ async function testCorteExpiracion() {
       args.map((item) => String(item && item.message ? item.message : item)).join(" ")
     );
   };
-  let fallidaPosterior;
+  let anteriorAlPiso;
+  let posteriorAlPiso;
   try {
-    fallidaPosterior = await decidirEnVivo([
+    anteriorAlPiso = await decidirEnVivo([
       filaEnvio(alcance, {
-        id: "rm-posterior-no-validado",
-        enviado_en: "2026-12-03T12:00:00.000Z",
-        meta_message_id: "wamid.posterior-no-validado",
+        id: "rm-anterior-al-piso-seguro",
+        enviado_en: "2026-12-01T12:00:00.000Z",
+        meta_message_id: "wamid.anterior-al-piso-seguro",
+      }),
+    ]);
+    posteriorAlPiso = await decidirEnVivo([
+      filaEnvio(alcance, {
+        id: "rm-posterior-al-piso-seguro",
+        enviado_en: "2026-12-02T12:00:00.000Z",
+        meta_message_id: "wamid.posterior-al-piso-seguro",
       }),
     ]);
   } finally {
     console.warn = warn;
     fallarLecturaSesiones = false;
   }
-  assert.strictEqual(fallidaPosterior.aplica, false);
-  assert.strictEqual(fallidaPosterior.motivo, "error_consulta");
-  assert.strictEqual(fallidaPosterior.instruccion, "");
-  assert.strictEqual(consultasSeguimiento().length, 0);
+  assert.strictEqual(anteriorAlPiso.aplica, false);
+  assert.strictEqual(anteriorAlPiso.motivo, "envio_no_confirmado");
+  assert.strictEqual(anteriorAlPiso.instruccion, "");
+  assert.strictEqual(
+    corteConsultado(consultasSeguimiento()[0]),
+    "2026-12-02T10:00:00.000Z"
+  );
+  assert.strictEqual(posteriorAlPiso.aplica, true);
+  assert.strictEqual(posteriorAlPiso.motivo, "oferta_vigente");
+  assert.strictEqual(posteriorAlPiso.envio.id, "rm-posterior-al-piso-seguro");
   assert.strictEqual(seguimientos[0].estado, "enviado");
   assert.ok(consultaCiclo().some((url) => url.includes("status=eq.expired")));
   assert.ok(consultaCiclo().some((url) => url.includes("started_at=gt.")));
@@ -2260,7 +2320,51 @@ async function testCorteExpiracion() {
       texto.includes("no se pudo leer la primera sesión posterior a la expiración")
     )
   );
-  ok("14b. Si falla la consulta de la sesión posterior no se concede la promoción");
+  assert.ok(
+    avisosPosteriores.some((texto) => texto.includes("se usa expires_at como piso"))
+  );
+  ok("14b. Si falla la consulta de la sesión posterior el piso seguro es expires_at");
+
+  sesionesCiclo = [
+    sesionCiclo(alcance, {
+      id: "exp-ilegible",
+      status: "expired",
+      started_at: "2026-12-01T10:00:00.000Z",
+      expires_at: "fecha-ilegible",
+    }),
+  ];
+  const avisosIlegible = [];
+  console.warn = (...args) => {
+    avisosIlegible.push(
+      args.map((item) => String(item && item.message ? item.message : item)).join(" ")
+    );
+  };
+  let ilegible;
+  try {
+    ilegible = await decidirEnVivo([
+      filaEnvio(alcance, {
+        id: "rm-expires-ilegible",
+        enviado_en: "2026-12-01T12:00:00.000Z",
+        meta_message_id: "wamid.expires-ilegible",
+      }),
+    ]);
+  } finally {
+    console.warn = warn;
+  }
+  assert.strictEqual(ilegible.aplica, false);
+  assert.strictEqual(ilegible.motivo, "error_consulta");
+  assert.strictEqual(ilegible.instruccion, "");
+  assert.strictEqual(consultasSeguimiento().length, 0);
+  assert.ok(consultaCiclo().some((url) => url.includes("status=eq.expired")));
+  assert.strictEqual(consultaCiclo().some((url) => url.includes("started_at=gt.")), false);
+  assert.ok(!gets.some((url) => /1970-01-01|fecha-artificial|Invalid Date/.test(url)));
+  assert.strictEqual(seguimientos[0].estado, "enviado");
+  assert.ok(
+    avisosIlegible.some((texto) =>
+      texto.includes("expires_at de la última expiración no es comparable")
+    )
+  );
+  ok("15. expires_at ilegible no fabrica una fecha ni consulta la sesión posterior");
 }
 
 async function main() {

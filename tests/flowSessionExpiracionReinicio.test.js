@@ -1192,6 +1192,7 @@ async function testRemarketingNoSobreviveExpiracion() {
   assert.strictEqual(procesandoConMeta.meta_message_id, "wamid.en-curso");
   ok("8. un envío con meta_message_id no se cancela");
 
+  const getsAntesHueco = gets.length;
   const decision = await resolverCondicionPrecioRemarketing({
     precio: "70 Bs.",
     usuarioId: USUARIO,
@@ -1199,10 +1200,13 @@ async function testRemarketingNoSobreviveExpiracion() {
     conexionWhatsappId: CONN_A,
     flujoId: FLUJO,
   });
-  assert.strictEqual(decision.aplica, true);
-  assert.strictEqual(decision.motivo, "oferta_vigente");
-  assert.strictEqual(decision.envio.id, "rm-enviado");
-  const lecturasPrecio = gets.filter(
+  assert.ok(Date.parse(enviado.enviado_en) <= Date.parse(fecha));
+  assert.strictEqual(decision.aplica, false);
+  assert.strictEqual(decision.motivo, "envio_no_confirmado");
+  assert.strictEqual(decision.instruccion, "");
+  assert.strictEqual(enviado.estado, "enviado");
+  assert.strictEqual(enviado.meta_message_id, "wamid.enviado");
+  const lecturasPrecio = gets.slice(getsAntesHueco).filter(
     (item) => item.includes("/seguimientos_v2") && item.includes("estado=eq.enviado")
   );
   assert.strictEqual(lecturasPrecio.length, 1);
@@ -1212,7 +1216,19 @@ async function testRemarketingNoSobreviveExpiracion() {
   assert.ok(lecturasPrecio[0].includes(`usuario_id=eq.${encodeURIComponent(USUARIO)}`));
   assert.ok(lecturasPrecio[0].includes(`cliente_numero=eq.${encodeURIComponent(NUMERO)}`));
   assert.ok(lecturasPrecio[0].includes(`conexion_whatsapp_id=eq.${encodeURIComponent(CONN_A)}`));
-  ok("9. Precio Remarketing sigue leyendo el último envío confirmado");
+  const corteHueco = decodeURIComponent(
+    lecturasPrecio[0].match(/enviado_en=gt\.([^&]+)/)[1]
+  );
+  assert.strictEqual(Date.parse(corteHueco), Date.parse(fecha));
+  const lecturaHueco = gets.slice(getsAntesHueco).find(
+    (item) => item.includes("/flow_sessions") && item.includes("started_at=gt.")
+  );
+  assert.ok(lecturaHueco);
+  assert.strictEqual(
+    Date.parse(decodeURIComponent(lecturaHueco.match(/started_at=gt\.([^&]+)/)[1])),
+    Date.parse(fecha)
+  );
+  ok("9. Entre la expiración y el siguiente ingreso el Remarketing anterior no habilita el precio");
 
   assert.strictEqual(sesiones.get(vieja.id).expires_at, fecha);
   assert.strictEqual(sesiones.get(vieja.id).status, "expired");
