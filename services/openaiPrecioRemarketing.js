@@ -1,6 +1,7 @@
 /**
  * Precio Remarketing del nodo OpenAI.
- * Solo lectura de seguimientos_v2 (familia remarketing, estado enviado)
+ * Solo lectura de seguimientos_v2 (familia remarketing, estado enviado,
+ * meta_message_id presente y enviado_en posterior al último RESETBOT)
  * y de crm_conversiones. No reescribe el prompt ni el historial.
  */
 const axios = require("axios");
@@ -10,6 +11,7 @@ const {
   FAMILIA_REMARKETING,
 } = require("./seguimientoV2/constants");
 const { nowUtc } = require("./seguimientoV2/timestamps");
+const { obtenerUltimaMarcaResetbot } = require("./flowSessionService");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
@@ -18,7 +20,7 @@ const TABLA_CONVERSIONES = "crm_conversiones";
 const PRECIO_MAX = 160;
 
 const SELECT_ENVIO =
-  "id,usuario_id,cliente_numero,conexion_whatsapp_id,flujo_id,familia,estado,enviado_en";
+  "id,usuario_id,cliente_numero,conexion_whatsapp_id,flujo_id,familia,estado,enviado_en,meta_message_id";
 const SELECT_CONVERSION =
   "id,usuario_id,cliente_numero,conexion_whatsapp_id,flujo_id,creado_en";
 
@@ -69,17 +71,42 @@ function fechaMs(valor) {
   return Number.isFinite(ms) ? ms : null;
 }
 
-function elegirEnvioRemarketingValido(filas, alcance) {
+function metaMessageIdPresente(row) {
+  return textoId(row?.meta_message_id) !== "";
+}
+
+/**
+ * corteMs es started_at de la última marca RESETBOT.
+ * null conserva el comportamiento sin marca: no hay corte temporal.
+ * Un envío con enviado_en anterior o igual al corte no es evidencia.
+ */
+function elegirEnvioRemarketingValido(filas, alcance, corteMs = null) {
+  const hayCorte = corteMs != null && Number.isFinite(corteMs);
   const validos = (Array.isArray(filas) ? filas : []).filter((row) => {
     if (!mismoClienteConexion(row, alcance)) return false;
     if (textoId(row.flujo_id) !== textoId(alcance?.flujoId)) return false;
     if (textoId(row.familia) !== FAMILIA_REMARKETING) return false;
     if (textoId(row.estado) !== ESTADOS_SEGUIMIENTO_V2.ENVIADO) return false;
-    return fechaMs(row.enviado_en) != null;
+    if (!metaMessageIdPresente(row)) return false;
+    if (row.enviado_en == null || String(row.enviado_en).trim() === "") return false;
+    const enviadoMs = fechaMs(row.enviado_en);
+    if (enviadoMs == null) return false;
+    if (hayCorte && enviadoMs <= corteMs) return false;
+    return true;
   });
 
   validos.sort((a, b) => fechaMs(b.enviado_en) - fechaMs(a.enviado_en));
   return validos[0] || null;
+}
+
+function corteDeMarcaResetbot(marca) {
+  if (!marca) return { corteMs: null, iso: null, invalida: false };
+  if (marca.started_at == null || String(marca.started_at).trim() === "") {
+    return { corteMs: null, iso: null, invalida: true };
+  }
+  const corteMs = fechaMs(marca.started_at);
+  if (corteMs == null) return { corteMs: null, iso: null, invalida: true };
+  return { corteMs, iso: new Date(corteMs).toISOString(), invalida: false };
 }
 
 function conversionQueCierraOferta(envio, conversiones, alcance) {
@@ -151,12 +178,20 @@ function resultado(parcial) {
 /**
  * Decisión pura. No consulta Supabase.
  * El precio promocional aplica si hay un envío confirmado de este
- * flujo, cliente y conexión y ninguna conversión del mismo usuario,
- * cliente y conexión con creado_en igual o posterior a enviado_en.
- * Si esa conversión existe, la oferta no aplica y la instrucción de
- * cierre solo viaja en la llamada. No reescribe el prompt ni el historial.
+ * flujo, cliente y conexión, con meta_message_id, y ninguna conversión
+ * del mismo usuario, cliente y conexión con creado_en igual o posterior
+ * a enviado_en. Si llega el corte de RESETBOT, el envío tiene que ser
+ * posterior a esa marca. Si esa conversión existe, la oferta no aplica
+ * y la instrucción de cierre solo viaja en la llamada. No reescribe el
+ * prompt ni el historial.
  */
-function decidirPrecioRemarketing({ precio, envios, conversiones, alcance }) {
+function decidirPrecioRemarketing({
+  precio,
+  envios,
+  conversiones,
+  alcance,
+  corteResetbotMs = null,
+}) {
   const precioNorm = normalizarPrecioRemarketing(precio);
   if (!precioNorm) {
     return resultado({ motivo: "sin_precio", consultado: false });
@@ -169,7 +204,7 @@ function decidirPrecioRemarketing({ precio, envios, conversiones, alcance }) {
     });
   }
 
-  const envio = elegirEnvioRemarketingValido(envios, alcance);
+  const envio = elegirEnvioRemarketingValido(envios, alcance, corteResetbotMs);
   if (!envio) {
     return resultado({
       motivo: "envio_no_confirmado",
@@ -210,8 +245,8 @@ function filasDe(data) {
   return Array.isArray(data) ? data : [];
 }
 
-async function listarEnviosRemarketing(alcance) {
-  const url =
+async function listarEnviosRemarketing(alcance, corteIso = null) {
+  let url =
     `${SUPABASE_URL}/rest/v1/${TABLA_SEGUIMIENTOS}` +
     `?usuario_id=eq.${encodeURIComponent(textoId(alcance.usuarioId))}` +
     `&cliente_numero=eq.${encodeURIComponent(textoId(alcance.numero))}` +
@@ -220,6 +255,13 @@ async function listarEnviosRemarketing(alcance) {
     `&familia=eq.${encodeURIComponent(FAMILIA_REMARKETING)}` +
     `&estado=eq.${encodeURIComponent(ESTADOS_SEGUIMIENTO_V2.ENVIADO)}` +
     `&enviado_en=not.is.null` +
+    `&meta_message_id=not.is.null`;
+
+  if (corteIso) {
+    url += `&enviado_en=gt.${encodeURIComponent(corteIso)}`;
+  }
+
+  url +=
     `&select=${SELECT_ENVIO}` +
     `&order=enviado_en.desc&limit=50`;
 
@@ -267,9 +309,40 @@ async function resolverCondicionPrecioRemarketing({
     });
   }
 
+  let marca;
+  try {
+    marca = await obtenerUltimaMarcaResetbot({
+      usuarioId,
+      conexionWhatsappId,
+      clienteNumero: numero,
+    });
+  } catch (error) {
+    console.warn(
+      "[PRECIO_REMARKETING] no se pudo leer la marca RESETBOT; se mantiene el precio del prompt",
+      error?.response?.data || error?.message || error
+    );
+    return resultado({
+      motivo: "error_consulta",
+      consultado: true,
+      precio: precioNorm,
+    });
+  }
+
+  const corte = corteDeMarcaResetbot(marca);
+  if (corte.invalida) {
+    console.warn(
+      "[PRECIO_REMARKETING] marca RESETBOT sin started_at comparable; se mantiene el precio del prompt"
+    );
+    return resultado({
+      motivo: "error_consulta",
+      consultado: true,
+      precio: precioNorm,
+    });
+  }
+
   let envios;
   try {
-    envios = await listarEnviosRemarketing(alcance);
+    envios = await listarEnviosRemarketing(alcance, corte.iso);
   } catch (error) {
     console.warn(
       "[PRECIO_REMARKETING] no se pudo leer seguimientos_v2; se mantiene el precio del prompt",
@@ -282,13 +355,14 @@ async function resolverCondicionPrecioRemarketing({
     });
   }
 
-  const envio = elegirEnvioRemarketingValido(envios, alcance);
+  const envio = elegirEnvioRemarketingValido(envios, alcance, corte.corteMs);
   if (!envio) {
     return decidirPrecioRemarketing({
       precio: precioNorm,
       envios,
       conversiones: [],
       alcance,
+      corteResetbotMs: corte.corteMs,
     });
   }
 
@@ -313,6 +387,7 @@ async function resolverCondicionPrecioRemarketing({
     envios,
     conversiones,
     alcance,
+    corteResetbotMs: corte.corteMs,
   });
 
   console.log("[PRECIO_REMARKETING]", {
@@ -321,6 +396,7 @@ async function resolverCondicionPrecioRemarketing({
     flujo_id: textoId(flujoId),
     usuario_id: textoId(usuarioId),
     conexion_whatsapp_id: textoId(conexionWhatsappId),
+    corte_resetbot: corte.iso,
   });
 
   return decision;

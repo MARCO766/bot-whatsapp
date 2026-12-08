@@ -370,6 +370,7 @@ async function main() {
     familia: "remarketing",
     estado: "enviado",
     enviado_en: "2026-12-06T12:00:00.000Z",
+    meta_message_id: "wamid.fase2",
   };
   const cerrada = decidirPrecioRemarketing({
     precio: "70 Bs.",

@@ -517,6 +517,7 @@ async function main() {
         familia: "remarketing",
         estado: "enviado",
         enviado_en: "2026-12-06T12:00:00.000Z",
+        meta_message_id: "wamid.fase3",
       },
     ],
     conversiones: [guardadaRm],

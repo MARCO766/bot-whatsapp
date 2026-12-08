@@ -70,6 +70,7 @@ let gets = [];
 let patches = [];
 let seguimientos = [];
 let conversiones = [];
+let marcasResetbot = [];
 let fallarLectura = false;
 
 function ok(nombre) {
@@ -96,6 +97,7 @@ function envio(extra) {
     familia: "remarketing",
     estado: "enviado",
     enviado_en: ENVIADO_EN,
+    meta_message_id: "wamid.test",
     ...extra,
   };
 }
@@ -153,6 +155,7 @@ function instalarMock() {
   patches = [];
   seguimientos = [];
   conversiones = [];
+  marcasResetbot = [];
   fallarLectura = false;
   createCalls = 0;
   lastMessages = null;
@@ -184,6 +187,22 @@ function instalarMock() {
             q(url, "conexion_whatsapp_id") === String(row.conexion_whatsapp_id)
         ),
       };
+    }
+    if (url.includes("/flow_sessions")) {
+      const filas = marcasResetbot
+        .filter(
+          (row) =>
+            q(url, "usuario_id") === String(row.usuario_id) &&
+            q(url, "conexion_whatsapp_id") === String(row.conexion_whatsapp_id) &&
+            q(url, "cliente_numero") === String(row.cliente_numero) &&
+            q(url, "status") === String(row.status) &&
+            q(url, "current_node_id") === String(row.current_node_id) &&
+            (row.flujo_id == null || String(row.flujo_id).trim() === "")
+        )
+        .sort(
+          (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()
+        );
+      return { data: filas };
     }
     return { data: [] };
   };
@@ -277,6 +296,51 @@ async function testDecisiones() {
     decidir([envio({ familia: "seguimiento_crm_v2" })]).aplica,
     false
   );
+  assert.strictEqual(
+    decidir([envio({ meta_message_id: null })]).motivo,
+    "envio_no_confirmado"
+  );
+  assert.strictEqual(decidir([envio({ meta_message_id: "  " })]).aplica, false);
+  assert.strictEqual(
+    decidir([envio({ enviado_en: null })]).motivo,
+    "envio_no_confirmado"
+  );
+  assert.strictEqual(decidir([envio({ enviado_en: "   " })]).aplica, false);
+
+  const CORTE = Date.parse("2026-12-05T00:00:00.000Z");
+  assert.strictEqual(
+    decidirPrecioRemarketing({
+      precio: "70 Bs.",
+      envios: [envio({ enviado_en: "2026-12-01T00:00:00.000Z" })],
+      conversiones: [],
+      alcance: ALCANCE,
+      corteResetbotMs: CORTE,
+    }).aplica,
+    false
+  );
+  assert.strictEqual(
+    decidirPrecioRemarketing({
+      precio: "70 Bs.",
+      envios: [envio({ enviado_en: "2026-12-05T00:00:00.000Z" })],
+      conversiones: [],
+      alcance: ALCANCE,
+      corteResetbotMs: CORTE,
+    }).motivo,
+    "envio_no_confirmado"
+  );
+  const posteriorCorte = decidirPrecioRemarketing({
+    precio: "70 Bs.",
+    envios: [
+      envio({ id: "antes", enviado_en: "2026-12-01T00:00:00.000Z" }),
+      envio({ id: "post", enviado_en: "2026-12-06T00:00:00.000Z" }),
+    ],
+    conversiones: [],
+    alcance: ALCANCE,
+    corteResetbotMs: CORTE,
+  });
+  assert.strictEqual(posteriorCorte.aplica, true);
+  assert.strictEqual(posteriorCorte.envio.id, "post");
+  assert.strictEqual(posteriorCorte.instruccion.includes("70 Bs."), true);
 
   const vigente = decidir([
     envio({ id: "viejo", enviado_en: "2026-11-01T00:00:00.000Z" }),
@@ -492,6 +556,8 @@ async function testConsultasYRespuesta() {
   const urlEnvio = consultasSeguimiento()[0];
   assert.ok(urlEnvio.includes("familia=eq.remarketing"));
   assert.ok(urlEnvio.includes("estado=eq.enviado"));
+  assert.ok(urlEnvio.includes("meta_message_id=not.is.null"));
+  assert.ok(!urlEnvio.includes("enviado_en=gt."));
   assert.ok(urlEnvio.includes("usuario_id=eq.user-1"));
   assert.ok(urlEnvio.includes("cliente_numero=eq.59170000000"));
   assert.ok(urlEnvio.includes("conexion_whatsapp_id=eq.conn-1"));
@@ -1242,10 +1308,198 @@ async function testCierreOferta() {
   ok("cierre. La instrucción de cierre solo sale con conversion_posterior");
 }
 
+async function testCorteResetbot() {
+  instalarMock();
+  const alcance = {
+    usuarioId: "11111111-1111-4111-8111-111111111111",
+    numero: "59170000000",
+    conexionWhatsappId: "22222222-2222-4222-8222-222222222222",
+    flujoId: "flujo-1",
+  };
+  const corte = "2026-12-05T00:00:00.000Z";
+  const precio = "24 MXN";
+
+  function fila(extra) {
+    return {
+      id: "env-uuid",
+      usuario_id: alcance.usuarioId,
+      cliente_numero: alcance.numero,
+      conexion_whatsapp_id: alcance.conexionWhatsappId,
+      flujo_id: alcance.flujoId,
+      familia: "remarketing",
+      estado: "enviado",
+      enviado_en: "2026-12-06T12:00:00.000Z",
+      meta_message_id: "wamid.nuevo",
+      ...extra,
+    };
+  }
+
+  function marca(startedAt) {
+    return {
+      id: "marca-1",
+      usuario_id: alcance.usuarioId,
+      conexion_whatsapp_id: alcance.conexionWhatsappId,
+      cliente_numero: alcance.numero,
+      flujo_id: null,
+      current_node_id: "resetbot",
+      status: "cancelled",
+      started_at: startedAt,
+    };
+  }
+
+  async function decidirEnVivo(filas, convs) {
+    seguimientos = filas.map((row) => ({ ...row }));
+    conversiones = convs || [];
+    gets = [];
+    const antes = JSON.stringify(seguimientos);
+    const decision = await resolverCondicionPrecioRemarketing({
+      precio,
+      ...alcance,
+    });
+    assert.strictEqual(JSON.stringify(seguimientos), antes);
+    return decision;
+  }
+
+  marcasResetbot = [marca(corte)];
+  const anterior = await decidirEnVivo([
+    fila({
+      id: "viejo",
+      enviado_en: "2026-12-01T00:00:00.000Z",
+      meta_message_id: "wamid.viejo",
+    }),
+  ]);
+  assert.strictEqual(anterior.aplica, false);
+  assert.strictEqual(anterior.instruccion, "");
+  assert.ok(consultasSeguimiento()[0].includes("enviado_en=gt."));
+  assert.ok(consultasSeguimiento()[0].includes("meta_message_id=not.is.null"));
+  assert.ok(
+    gets.some(
+      (url) =>
+        url.includes("/flow_sessions") && url.includes("current_node_id=eq.resetbot")
+    )
+  );
+
+  const igual = await decidirEnVivo([
+    fila({ id: "igual", enviado_en: corte, meta_message_id: "wamid.igual" }),
+  ]);
+  assert.strictEqual(igual.aplica, false);
+  assert.strictEqual(igual.instruccion, "");
+
+  const posterior = await decidirEnVivo([
+    fila({
+      id: "viejo",
+      enviado_en: "2026-12-01T00:00:00.000Z",
+      meta_message_id: "wamid.viejo",
+    }),
+    fila({ id: "nuevo", enviado_en: "2026-12-06T12:00:00.000Z" }),
+  ]);
+  assert.strictEqual(posterior.aplica, true);
+  assert.strictEqual(posterior.motivo, "oferta_vigente");
+  assert.strictEqual(posterior.envio.id, "nuevo");
+  assert.ok(posterior.instruccion.includes("24 MXN"));
+
+  for (const estado of ["pendiente", "procesando", "cancelado", "fallido"]) {
+    const decision = await decidirEnVivo([
+      fila({
+        id: estado,
+        estado,
+        enviado_en: "2026-12-06T12:00:00.000Z",
+      }),
+    ]);
+    assert.strictEqual(decision.aplica, false, estado);
+    assert.strictEqual(decision.instruccion, "", estado);
+  }
+
+  const sinFecha = await decidirEnVivo([
+    fila({ id: "sin-fecha", enviado_en: null, meta_message_id: "wamid.sin" }),
+  ]);
+  assert.strictEqual(sinFecha.aplica, false);
+  assert.strictEqual(sinFecha.instruccion, "");
+
+  const sinMeta = await decidirEnVivo([
+    fila({
+      id: "sin-meta",
+      meta_message_id: null,
+      enviado_en: "2026-12-06T12:00:00.000Z",
+    }),
+  ]);
+  assert.strictEqual(sinMeta.aplica, false);
+  assert.strictEqual(sinMeta.instruccion, "");
+
+  const cerrada = await decidirEnVivo(
+    [fila({ id: "nuevo", enviado_en: "2026-12-06T12:00:00.000Z" })],
+    [
+      {
+        id: "c-nueva",
+        usuario_id: alcance.usuarioId,
+        cliente_numero: alcance.numero,
+        conexion_whatsapp_id: alcance.conexionWhatsappId,
+        creado_en: "2026-12-07T12:00:00.000Z",
+      },
+    ]
+  );
+  assert.strictEqual(cerrada.aplica, false);
+  assert.strictEqual(cerrada.motivo, "conversion_posterior");
+  assert.ok(cerrada.instruccion.includes("cierre de Precio Remarketing"));
+
+  const ajeno = await decidirEnVivo([
+    fila({ id: "otro-cliente", cliente_numero: "59171111111" }),
+    fila({
+      id: "otra-conexion",
+      conexion_whatsapp_id: "33333333-3333-4333-8333-333333333333",
+    }),
+    fila({ id: "otro-flujo", flujo_id: "flujo-9" }),
+  ]);
+  assert.strictEqual(ajeno.aplica, false);
+  assert.strictEqual(ajeno.instruccion, "");
+
+  marcasResetbot = [];
+  const sinMarca = await decidirEnVivo([
+    fila({
+      id: "historico",
+      enviado_en: "2026-12-01T00:00:00.000Z",
+      meta_message_id: "wamid.historico",
+    }),
+  ]);
+  assert.strictEqual(sinMarca.aplica, true);
+  assert.strictEqual(sinMarca.motivo, "oferta_vigente");
+  assert.ok(!consultasSeguimiento()[0].includes("enviado_en=gt."));
+
+  marcasResetbot = [marca(corte)];
+  seguimientos = [
+    fila({
+      id: "viejo",
+      enviado_en: "2026-12-01T00:00:00.000Z",
+      meta_message_id: "wamid.viejo",
+    }),
+  ];
+  const historial = [{ role: "user", text: "precio?" }];
+  const copia = JSON.stringify(historial);
+  const cfgAntes = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: precio })
+  );
+  await generarReply(cfgAntes, "¿cuánto cuesta?", historial, [], null, alcance);
+  assert.ok(!instruccionDe(lastMessages));
+  assert.strictEqual(cfgAntes.openaiPrompt, PROMPT);
+  assert.strictEqual(JSON.stringify(historial), copia);
+
+  seguimientos = [fila({ id: "nuevo", enviado_en: "2026-12-06T12:00:00.000Z" })];
+  const cfgDespues = parseOpenAIAgentFromNodo(
+    nodoOpenAI({ version: 1, openaiPrompt: PROMPT, precioRemarketing: precio })
+  );
+  await generarReply(cfgDespues, "¿cuánto cuesta?", historial, [], null, alcance);
+  assert.ok(instruccionDe(lastMessages).content.includes("24 MXN"));
+  assert.strictEqual(cfgDespues.openaiPrompt, PROMPT);
+  assert.strictEqual(JSON.stringify(historial), copia);
+
+  ok("resetbot. Un envío anterior no activa el precio; uno posterior confirmado sí");
+}
+
 async function main() {
   try {
     await testDecisiones();
     await testConsultasYRespuesta();
+    await testCorteResetbot();
     await testPrioridadAbsoluta();
     await testCierreOferta();
     await testCancelacionPorCompra();
