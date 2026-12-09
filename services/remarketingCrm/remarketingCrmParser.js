@@ -211,7 +211,7 @@ function parseRemarketingCrmNode(nodo) {
     version: 1,
     nodeType: "remarketing_crm",
     familia: "remarketing",
-    cancelarSiResponde: data.cancelarSiResponde !== false,
+    cancelarSiResponde: false,
     pasos,
   };
 }
@@ -223,7 +223,7 @@ function clonarConfigRemarketing(config) {
     nodeType: "remarketing_crm",
     familia: "remarketing",
     label: "Remarketing",
-    cancelarSiResponde: base.cancelarSiResponde !== false,
+    cancelarSiResponde: false,
     pasos: JSON.parse(JSON.stringify(Array.isArray(base.pasos) ? base.pasos : [])),
   };
 }

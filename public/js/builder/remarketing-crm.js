@@ -68,7 +68,7 @@
       nodeType: "remarketing_crm",
       familia: "remarketing",
       label: "Remarketing",
-      cancelarSiResponde: true,
+      cancelarSiResponde: false,
       pasos: [],
     };
   }
@@ -117,7 +117,7 @@
       nodeType: "remarketing_crm",
       familia: "remarketing",
       label: "Remarketing",
-      cancelarSiResponde: raw.cancelarSiResponde !== false,
+      cancelarSiResponde: false,
       pasos: pasos,
     };
   }
@@ -338,8 +338,7 @@
       if (filename) paso.media_filename = filename;
       else delete paso.media_filename;
     });
-    const cancelar = document.getElementById("rmcrmCancelarSiResponde");
-    if (cancelar) configActiva.cancelarSiResponde = !!cancelar.checked;
+    configActiva.cancelarSiResponde = false;
   }
 
   function opciones(valores, actual) {
@@ -485,13 +484,6 @@
     );
   }
 
-  function actualizarLabelCancelar() {
-    const input = document.getElementById("rmcrmCancelarSiResponde");
-    const label = document.getElementById("rmcrmCancelarLabel");
-    if (!label || !input) return;
-    label.textContent = input.checked ? "Cancelar si responde" : "Continuar aunque responda";
-  }
-
   function renderLista() {
     const lista = document.getElementById("rmcrmLista");
     if (!lista || !configActiva) return;
@@ -596,15 +588,32 @@
     contenido.innerHTML =
       '<div class="rmcrm-panel">' +
       '<h3 class="rmcrm-title">Remarketing</h3>' +
-      '<label class="rmcrm-cancel">' +
-      '<input type="checkbox" id="rmcrmCancelarSiResponde"' +
-      (configActiva.cancelarSiResponde !== false ? " checked" : "") + ">" +
-      '<span id="rmcrmCancelarLabel"></span></label>' +
+      '<div class="rmcrm-continue">' +
+      '<div class="rmcrm-continue-control">' +
+      '<span class="rmcrm-switch" role="switch" aria-checked="false" aria-disabled="true" tabindex="-1" aria-labelledby="rmcrmCancelarLabel">' +
+      '<span class="rmcrm-switch-thumb"></span></span>' +
+      '<span class="rmcrm-lock" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<rect x="5" y="11" width="14" height="9" rx="2"></rect>' +
+      '<path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg></span></div>' +
+      '<div class="rmcrm-continue-copy">' +
+      '<span class="rmcrm-continue-label" id="rmcrmCancelarLabel">Continuar aunque responda</span>' +
+      '<span class="rmcrm-continue-hint">Bloqueado: el Remarketing continúa aunque el lead responda</span>' +
+      "</div></div>" +
       '<div id="rmcrmLista"></div>' +
       '<button type="button" class="rmcrm-btn rmcrm-btn-primary" id="rmcrmAgregar">+ Agregar paso</button>' +
       '<div id="rmcrmErrores" class="rmcrm-errores"></div></div>';
-    actualizarLabelCancelar();
-    document.getElementById("rmcrmCancelarSiResponde")?.addEventListener("change", actualizarLabelCancelar);
+    const bloqueo = contenido.querySelector(".rmcrm-continue");
+    bloqueo?.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    bloqueo?.addEventListener("keydown", function (ev) {
+      if (ev.key === " " || ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    });
     document.getElementById("rmcrmAgregar")?.addEventListener("click", function () {
       leerPasosDesdePanel();
       configActiva.pasos.push({
@@ -654,7 +663,7 @@
         label: "Remarketing",
         version: 1,
         pasos: cfg.pasos,
-        cancelarSiResponde: cfg.cancelarSiResponde !== false,
+        cancelarSiResponde: false,
       },
     };
   }

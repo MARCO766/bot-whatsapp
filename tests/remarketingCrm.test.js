@@ -195,7 +195,7 @@ function nodoRemarketing(extra) {
     type: "remarketing_crm",
     familia: "remarketing",
     label: "Remarketing",
-    cancelarSiResponde: false,
+    cancelarSiResponde: true,
     pasos: [
       {
         pasoId: "paso_1",
@@ -293,15 +293,28 @@ async function testIdentidadYParser() {
   const parsed = parseRemarketingCrmNode(rm);
   assert.strictEqual(parsed.nodeType, "remarketing_crm");
   assert.strictEqual(parsed.familia, "remarketing");
+  assert.strictEqual(rm.data.cancelarSiResponde, true);
   assert.strictEqual(parsed.cancelarSiResponde, false);
   assert.strictEqual(parsed.pasos[1].media_url, "https://cdn.example/seguimiento-v2-media/promo.jpg");
   assert.strictEqual(parseSeguimientoV2Node(rm).error, "no_es_seguimiento_v2");
+  assert.strictEqual(parseSeguimientoV2Node(sv).cancelarSiResponde, true);
   assert.strictEqual(parseSeguimientoV2Node(sv).pasos[0].contenido, "Seguimiento original");
+
+  const ui = fs.readFileSync(path.join(RAIZ, "public/js/builder/remarketing-crm.js"), "utf8");
+  assert.ok(ui.includes('aria-checked="false"'));
+  assert.ok(ui.includes('aria-disabled="true"'));
+  assert.ok(ui.includes('tabindex="-1"'));
+  assert.ok(ui.includes("rmcrm-lock"));
+  assert.ok(!ui.includes('type="checkbox"'));
+  assert.ok(ui.includes("Continuar aunque responda"));
 
   const clon = clonarConfigRemarketing(parsed);
   assert.notStrictEqual(clon.pasos, parsed.pasos);
   assert.strictEqual(clon.pasos[1].media_url, parsed.pasos[1].media_url);
   assert.strictEqual(clon.familia, "remarketing");
+  assert.strictEqual(clon.cancelarSiResponde, false);
+  assert.strictEqual(clonarConfigRemarketing({ cancelarSiResponde: true, pasos: [] }).cancelarSiResponde, false);
+  assert.strictEqual(clonarConfigRemarketing({ cancelarSiResponde: false, pasos: [] }).cancelarSiResponde, false);
   ok("1-2. Identidad propia y el parser no lo confunde con V2 ni RM24h");
 }
 
@@ -340,6 +353,8 @@ async function testProgramacionIndependiente() {
   assert.strictEqual(filasRm.length, 2);
   assert.strictEqual(filasSv[0].cancelar_si_responde, true);
   assert.strictEqual(filasRm[0].cancelar_si_responde, false);
+  assert.strictEqual(filasRm[1].cancelar_si_responde, false);
+  assert.strictEqual(rm.data.cancelarSiResponde, true);
   assert.strictEqual(filasRm[1].media_url, "https://cdn.example/seguimiento-v2-media/promo.jpg");
   assert.ok(gets.some((url) => url.includes("familia=eq.seguimiento_crm_v2")));
   assert.ok(gets.some((url) => url.includes("familia=eq.remarketing")));
@@ -365,6 +380,18 @@ async function testProgramacionIndependiente() {
   assert.strictEqual(repetidoRm.omitido, true);
   assert.strictEqual(db.filter((row) => row.familia === FAMILIA_SEGUIMIENTO_CRM_V2).length, 1);
   assert.strictEqual(db.filter((row) => row.familia === FAMILIA_REMARKETING).length, 2);
+
+  const respuesta = await cancelarSeguimientosV2PorRespuesta({
+    usuarioId: USUARIO,
+    numero: NUMERO,
+    conexionWhatsappId: CONEXION,
+    mensajeAt: "2099-01-01T00:00:00.000Z",
+  });
+  const filasRmTrasRespuesta = db.filter((row) => row.familia === FAMILIA_REMARKETING);
+  const filasSvTrasRespuesta = db.filter((row) => row.familia === FAMILIA_SEGUIMIENTO_CRM_V2);
+  assert.strictEqual(respuesta.cancelados, 1);
+  assert.ok(filasRmTrasRespuesta.every((row) => row.estado === "pendiente"));
+  assert.ok(filasSvTrasRespuesta.every((row) => row.estado === ESTADOS_SEGUIMIENTO_V2.RESPONDIDO));
   ok("3-4. Ambos programan en la misma tabla con familias distintas y sin pisarse");
 }
 
