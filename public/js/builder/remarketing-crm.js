@@ -348,6 +348,42 @@
     }).join("");
   }
 
+  function htmlSelectorTipo(tipoActual) {
+    const cards = [
+      { tipo: "texto", icon: "📝", label: "TEXTO" },
+      { tipo: "imagen", icon: "🖼️", label: "IMAGEN" },
+      { tipo: "audio", icon: "🎵", label: "AUDIO" },
+      { tipo: "video", icon: "🎬", label: "VIDEO" },
+      { tipo: "documento", icon: "📁", label: "ARCHIVO" },
+    ];
+
+    return (
+      '<div class="content-block-picker content-block-grid rmcrm-tipo-picker" role="group" aria-label="Tipo de contenido">' +
+      cards
+        .map(function (c) {
+          const persistible = TIPOS.indexOf(c.tipo) >= 0;
+          const activo = persistible && c.tipo === tipoActual;
+          return (
+            '<button type="button" class="content-block-card' +
+            (activo ? " content-block-card-active active" : "") +
+            '"' +
+            (persistible ? ' data-tipo="' + esc(c.tipo) + '"' : "") +
+            ' aria-label="' +
+            esc(c.label) +
+            '">' +
+            '<span class="content-block-icon" aria-hidden="true">' +
+            c.icon +
+            "</span>" +
+            '<span class="content-block-label">' +
+            esc(c.label) +
+            "</span></button>"
+          );
+        })
+        .join("") +
+      "</div>"
+    );
+  }
+
   function htmlPaso(paso, index) {
     const tipo = normalizarTipo(paso.tipo);
     const delay = paso.delay || { valor: 1, unidad: "minutos" };
@@ -358,7 +394,8 @@
       '<button type="button" class="rmcrm-btn rmcrm-btn-danger" data-action="del">Eliminar</button></header>' +
       '<label>Espera <input class="rmcrm-delay-valor" type="number" min="1" step="1" value="' + esc(delay.valor || 1) + '">' +
       '<select class="rmcrm-delay-unidad">' + opciones(UNIDADES, normalizarUnidad(delay.unidad)) + "</select></label>" +
-      '<label>Tipo <select class="rmcrm-tipo">' + opciones(TIPOS, tipo) + "</select></label>" +
+      htmlSelectorTipo(tipo) +
+      '<select class="rmcrm-tipo" hidden aria-hidden="true" tabindex="-1">' + opciones(TIPOS, tipo) + "</select>" +
       '<label>' + (media ? "Texto que acompaña" : "Mensaje") +
       '<textarea class="rmcrm-contenido" rows="3">' + esc(paso.contenido || "") + "</textarea></label>" +
       '<div class="rmcrm-media"' + (media ? "" : ' hidden') + ">" +
@@ -397,6 +434,15 @@
       el.querySelector(".rmcrm-tipo")?.addEventListener("change", function () {
         leerPasosDesdePanel();
         renderLista();
+      });
+      el.querySelectorAll(".rmcrm-tipo-picker .content-block-card[data-tipo]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const select = el.querySelector(".rmcrm-tipo");
+          const next = btn.getAttribute("data-tipo");
+          if (!select || TIPOS.indexOf(next) < 0 || select.value === next) return;
+          select.value = next;
+          select.dispatchEvent(new Event("change"));
+        });
       });
       el.querySelector(".rmcrm-file")?.addEventListener("change", function (ev) {
         const file = ev.target.files && ev.target.files[0];
