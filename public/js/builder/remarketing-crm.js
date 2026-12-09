@@ -154,9 +154,10 @@
     return (
       '<div class="rmcrm-canvas-compact">' +
       '<span class="rmcrm-canvas-icon" aria-hidden="true">📣</span>' +
-      '<span class="rmcrm-canvas-label">Remarketing</span>' +
+      '<span class="rmcrm-canvas-copy">' +
+      '<span class="rmcrm-canvas-label">Remarketing CRM</span>' +
       '<span class="rmcrm-canvas-count">' + esc(count) + "</span>" +
-      "</div>"
+      "</span></div>"
     );
   }
 
