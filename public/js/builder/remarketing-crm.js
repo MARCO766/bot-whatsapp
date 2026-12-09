@@ -384,6 +384,83 @@
     );
   }
 
+  function extensionArchivo(filename, mediaUrl) {
+    const raw = String(filename || "").trim() || String(mediaUrl || "").trim();
+    const clean = raw.split("?")[0].split("#")[0];
+    let base = clean.split("/").pop() || "";
+    try {
+      base = decodeURIComponent(base);
+    } catch (e) {
+      /* nombre no codificado */
+    }
+    const dot = base.lastIndexOf(".");
+    if (dot <= 0 || dot === base.length - 1) return "";
+    return base.slice(dot + 1).toLowerCase();
+  }
+
+  function nombreVisibleArchivo(filename, mediaUrl) {
+    const name = String(filename || "").trim();
+    if (name) return name;
+    const raw = String(mediaUrl || "").trim();
+    if (!raw) return "";
+    const clean = raw.split("?")[0].split("#")[0];
+    let base = clean.split("/").pop() || "";
+    try {
+      base = decodeURIComponent(base);
+    } catch (e) {
+      /* nombre no codificado */
+    }
+    return base;
+  }
+
+  function iconoDocumento(nombre) {
+    const ext = extensionArchivo(nombre, "");
+    if (ext === "pdf") return "📄";
+    if (ext === "doc" || ext === "docx" || ext === "odt" || ext === "rtf") return "📝";
+    if (ext === "xls" || ext === "xlsx" || ext === "csv" || ext === "ods") return "📊";
+    if (ext === "ppt" || ext === "pptx" || ext === "odp") return "📽️";
+    if (ext === "zip" || ext === "rar" || ext === "7z" || ext === "tar" || ext === "gz") return "🗜️";
+    if (ext === "txt" || ext === "md") return "📃";
+    return "📁";
+  }
+
+  function htmlVistaPreviaMedia(tipo, mediaUrl, filename) {
+    const tipoNorm = normalizarTipo(tipo);
+    const url = String(mediaUrl || "").trim();
+    if (!esTipoMedia(tipoNorm)) return "";
+    if (!url) return '<p class="rmcrm-preview-empty">Sin archivo seleccionado</p>';
+    if (tipoNorm === "imagen") {
+      return (
+        '<div class="rmcrm-preview-frame">' +
+        '<img class="rmcrm-preview-img" src="' + esc(url) + '" alt="Vista previa de la imagen" loading="lazy">' +
+        "</div>"
+      );
+    }
+    if (tipoNorm === "video") {
+      return (
+        '<video class="rmcrm-preview-video" src="' + esc(url) + '" controls playsinline preload="metadata"></video>'
+      );
+    }
+    if (tipoNorm === "audio") {
+      return '<audio class="rmcrm-preview-audio" src="' + esc(url) + '" controls preload="metadata"></audio>';
+    }
+    const nombre = nombreVisibleArchivo(filename, url);
+    return (
+      '<div class="rmcrm-preview-doc">' +
+      '<span class="rmcrm-preview-doc-icon" aria-hidden="true">' + iconoDocumento(nombre) + "</span>" +
+      '<span class="rmcrm-preview-doc-name">' + esc(nombre || "Archivo") + "</span></div>"
+    );
+  }
+
+  function pintarVistaPreviaPaso(el) {
+    const box = el && el.querySelector(".rmcrm-preview");
+    if (!box) return;
+    const tipo = el.querySelector(".rmcrm-tipo")?.value;
+    const mediaUrl = el.querySelector(".rmcrm-media-url")?.value;
+    const filename = el.querySelector(".rmcrm-filename")?.value;
+    box.innerHTML = htmlVistaPreviaMedia(tipo, mediaUrl, filename);
+  }
+
   function htmlPaso(paso, index) {
     const tipo = normalizarTipo(paso.tipo);
     const delay = paso.delay || { valor: 1, unidad: "minutos" };
@@ -400,8 +477,9 @@
       '<textarea class="rmcrm-contenido" rows="3">' + esc(paso.contenido || "") + "</textarea></label>" +
       '<div class="rmcrm-media"' + (media ? "" : ' hidden') + ">" +
       '<label>Archivo <input class="rmcrm-file" type="file"></label>' +
-      '<label>URL <input class="rmcrm-media-url" type="url" value="' + esc(paso.media_url || "") + '" placeholder="https://"></label>' +
-      '<label class="rmcrm-filename-label"' + (tipo === "documento" ? "" : " hidden") + ">Nombre del archivo" +
+      '<div class="rmcrm-preview"></div>' +
+      '<label class="rmcrm-field-hidden" hidden>URL <input class="rmcrm-media-url" type="url" value="' + esc(paso.media_url || "") + '" placeholder="https://"></label>' +
+      '<label class="rmcrm-field-hidden rmcrm-filename-label" hidden>Nombre del archivo' +
       '<input class="rmcrm-filename" type="text" value="' + esc(paso.media_filename || "") + '"></label>' +
       '<p class="rmcrm-upload-status"></p></div></article>'
     );
@@ -450,6 +528,7 @@
         leerPasosDesdePanel();
         subirArchivo(file, configActiva.pasos[index], el);
       });
+      pintarVistaPreviaPaso(el);
     });
   }
 
@@ -500,6 +579,7 @@
         const filename = el.querySelector(".rmcrm-filename");
         if (url) url.value = data.publicUrl;
         if (filename && data.filename) filename.value = data.filename;
+        pintarVistaPreviaPaso(el);
         if (status) status.textContent = "Archivo listo";
       })
       .catch(function (err) {
