@@ -39,6 +39,7 @@ const metricasApiRoutes = require("./routes/metricasApi");
 const metaAdsApiRoutes = require("./routes/metaAdsApi");
 const activadoresApiRoutes = require("./routes/activadoresApi");
 const panelApiRoutes = require("./routes/panelApi");
+const proteccionWhatsappApiRoutes = require("./routes/proteccionWhatsappApi");
 const planesApiRoutes = require("./routes/planesApi");
 const onboardingApiRoutes = require("./routes/onboardingApi");
 const ajustesApiRoutes = require("./routes/ajustesApi");
@@ -160,6 +161,7 @@ async function startServer() {
   app.use(metaAdsApiRoutes);
   app.use(activadoresApiRoutes);
   app.use(panelApiRoutes);
+  app.use(proteccionWhatsappApiRoutes);
   app.use(planesApiRoutes);
   app.use(onboardingApiRoutes);
   app.use(ajustesApiRoutes);
@@ -315,6 +317,14 @@ async function startServer() {
       console.error("[SEG_V2_WORKER] error al arrancar:", err.message);
     });
     console.log("🚀 Servidor corriendo en puerto", PORT);
+    try {
+      const { startProteccionWhatsappWorker } = require("./jobs/proteccionWhatsappWorker");
+      Promise.resolve(startProteccionWhatsappWorker()).catch((err) => {
+        console.error("[PROTECCION_WHATSAPP] error al arrancar:", err.message);
+      });
+    } catch (err) {
+      console.error("[PROTECCION_WHATSAPP] error al arrancar:", err.message);
+    }
   });
 }
 

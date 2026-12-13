@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, fetchAjustes } from "./ajustes/api";
 import { panelStyles } from "./panel/styles";
+import ProteccionWhatsappCard from "./panel/ProteccionWhatsappCard";
 import { ESTADO_SIN_LINEAS, estadoDeLineaWhatsapp } from "./panel/whatsappEstado";
 
 function tituloLinea(conexion) {
@@ -153,6 +154,7 @@ export default function Panel() {
             </ul>
           ) : null}
         </section>
+        <ProteccionWhatsappCard />
       </div>
     </div>
   );
