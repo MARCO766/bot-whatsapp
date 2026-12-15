@@ -1,5 +1,9 @@
-import { useEffect, useState } from "react";
-import { fetchProteccionWhatsapp, ProteccionApiError } from "./proteccionWhatsappApi";
+import { useEffect, useRef, useState } from "react";
+import {
+  consultarEstadoWhatsapp,
+  fetchProteccionWhatsapp,
+  ProteccionApiError,
+} from "./proteccionWhatsappApi";
 import { proteccionStyles } from "./proteccionWhatsapp.css.js";
 
 const ETIQUETA_CAMPO = {
@@ -29,10 +33,63 @@ function mensajeError(err) {
     : "No se pudo cargar Protección WhatsApp.";
 }
 
+function mensajePermiso(errorCodigo) {
+  if (errorCodigo === "sin_permiso") {
+    return "No se pudo leer la calidad de este número. El token necesita el permiso whatsapp_business_management.";
+  }
+  if (errorCodigo === "token_invalido") {
+    return "El token de esta línea no es válido. Puedes volver a intentar después de revisarlo en Conexiones.";
+  }
+  if (errorCodigo === "sin_credenciales") {
+    return "Faltan el Phone ID o el token de esta línea.";
+  }
+  if (errorCodigo === "meta_no_disponible") {
+    return "Meta no respondió. Se conservó la última información válida.";
+  }
+  if (errorCodigo === "meta_error") {
+    return "No se pudo consultar el estado. Se conservó la última información válida.";
+  }
+  return "";
+}
+
+function claveAlerta(alerta) {
+  if (alerta?.id) return `id:${alerta.id}`;
+  return [
+    alerta?.conexionWhatsappId,
+    alerta?.campo,
+    alerta?.creadoEn,
+    alerta?.valorAnterior,
+    alerta?.valorNuevo,
+  ].join("|");
+}
+
+function unirAlertas(actuales, nuevas) {
+  const previas = Array.isArray(actuales) ? actuales : [];
+  const extras = Array.isArray(nuevas) ? nuevas : [];
+  const vistas = new Set(previas.map(claveAlerta));
+  const suma = [];
+  for (const alerta of extras) {
+    const clave = claveAlerta(alerta);
+    if (vistas.has(clave)) continue;
+    vistas.add(clave);
+    suma.push(alerta);
+  }
+  return [...suma, ...previas];
+}
+
+function numeroDeAlerta(alerta) {
+  const numero = String(alerta?.numero || "").trim();
+  if (numero) return numero;
+  return String(alerta?.nombre || "").trim();
+}
+
 export default function ProteccionWhatsappCard() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [consultando, setConsultando] = useState({});
+  const [errorLinea, setErrorLinea] = useState({});
+  const consultandoRef = useRef({});
 
   useEffect(() => {
     let cancelled = false;
@@ -56,6 +113,37 @@ export default function ProteccionWhatsappCard() {
       cancelled = true;
     };
   }, []);
+
+  async function consultarLinea(conexionWhatsappId) {
+    if (consultandoRef.current[conexionWhatsappId]) return;
+    consultandoRef.current[conexionWhatsappId] = true;
+    setConsultando((prev) => ({ ...prev, [conexionWhatsappId]: true }));
+    setErrorLinea((prev) => ({ ...prev, [conexionWhatsappId]: "" }));
+
+    try {
+      const resultado = await consultarEstadoWhatsapp(conexionWhatsappId);
+      setData((prev) => {
+        const lineas = Array.isArray(prev?.lineas) ? prev.lineas : [];
+        const siguientes = lineas.map((linea) =>
+          linea.conexionWhatsappId === conexionWhatsappId
+            ? { ...linea, ...resultado.linea }
+            : linea
+        );
+        return {
+          ...(prev || { ok: true }),
+          ok: true,
+          hayConsultas: siguientes.some((linea) => Boolean(linea.consultadoEn)),
+          lineas: siguientes,
+          alertas: unirAlertas(prev?.alertas, resultado.alertas),
+        };
+      });
+    } catch (err) {
+      setErrorLinea((prev) => ({ ...prev, [conexionWhatsappId]: mensajeError(err) }));
+    } finally {
+      consultandoRef.current[conexionWhatsappId] = false;
+      setConsultando((prev) => ({ ...prev, [conexionWhatsappId]: false }));
+    }
+  }
 
   const lineas = Array.isArray(data?.lineas) ? data.lineas : [];
   const alertas = Array.isArray(data?.alertas) ? data.alertas : [];
@@ -89,7 +177,7 @@ export default function ProteccionWhatsappCard() {
           <strong>{data?.mensaje || "Todavía no hay consultas de calidad."}</strong>
           <p>
             {data?.detalle ||
-              "Cuando el monitor consulte Meta, aquí verás GREEN, YELLOW o RED, el estado de cada número y los cambios."}
+              "Pulsa «Consultar estado» para obtener información actualizada."}
           </p>
         </div>
       ) : null}
@@ -110,6 +198,22 @@ export default function ProteccionWhatsappCard() {
                     Throughput: {linea.throughputLevel || "Sin consulta"}
                   </p>
                   <p className="protMeta">Última actualización: {formatearFecha(linea.consultadoEn)}</p>
+                  {mensajePermiso(linea.errorCodigo) ? (
+                    <p className="protMeta protPermiso">{mensajePermiso(linea.errorCodigo)}</p>
+                  ) : null}
+                  {errorLinea[linea.conexionWhatsappId] ? (
+                    <p className="protMeta protPermiso">{errorLinea[linea.conexionWhatsappId]}</p>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="protButton"
+                    disabled={Boolean(consultando[linea.conexionWhatsappId])}
+                    onClick={() => consultarLinea(linea.conexionWhatsappId)}
+                  >
+                    {consultando[linea.conexionWhatsappId]
+                      ? "Consultando con Meta..."
+                      : "Consultar estado"}
+                  </button>
                 </div>
                 <span className={`protPill ${claseCalidad(calidad)}`}>{calidad}</span>
               </li>
@@ -127,7 +231,10 @@ export default function ProteccionWhatsappCard() {
             <ul>
               {alertas.map((alerta, index) => (
                 <li key={alerta.id || `${alerta.conexionWhatsappId}-${alerta.campo}-${index}`}>
-                  <strong>{ETIQUETA_CAMPO[alerta.campo] || alerta.campo}</strong>
+                  <strong>
+                    {ETIQUETA_CAMPO[alerta.campo] || alerta.campo}
+                    {numeroDeAlerta(alerta) ? ` · ${numeroDeAlerta(alerta)}` : ""}
+                  </strong>
                   <span>
                     {alerta.valorAnterior || "—"} → {alerta.valorNuevo || "—"}
                     {" · "}

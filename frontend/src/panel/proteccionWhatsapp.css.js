@@ -77,6 +77,29 @@ export const proteccionStyles = `
   line-height: 1.45;
 }
 
+.panelDash .protPermiso {
+  color: #fde68a;
+}
+
+.panelDash .protButton {
+  margin-top: 12px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.45);
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.panelDash .protButton:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .panelDash .protPill {
   display: inline-flex;
   flex: none;

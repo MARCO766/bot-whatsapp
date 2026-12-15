@@ -317,14 +317,6 @@ async function startServer() {
       console.error("[SEG_V2_WORKER] error al arrancar:", err.message);
     });
     console.log("🚀 Servidor corriendo en puerto", PORT);
-    try {
-      const { startProteccionWhatsappWorker } = require("./jobs/proteccionWhatsappWorker");
-      Promise.resolve(startProteccionWhatsappWorker()).catch((err) => {
-        console.error("[PROTECCION_WHATSAPP] error al arrancar:", err.message);
-      });
-    } catch (err) {
-      console.error("[PROTECCION_WHATSAPP] error al arrancar:", err.message);
-    }
   });
 }
 
