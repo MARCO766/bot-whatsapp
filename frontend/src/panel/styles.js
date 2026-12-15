@@ -1,53 +1,56 @@
 export const panelStyles = `
 .panelDash {
   min-height: 100%;
-  color: #e2e8f0;
+  width: 100%;
+  color: #ececee;
+  -webkit-font-smoothing: antialiased;
 }
 
 .panelDash .welcome {
-  max-width: 720px;
+  width: 100%;
+  max-width: none;
 }
 
 .panelDash .eyebrow {
-  margin: 0 0 12px;
-  color: #67e8f9;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
+  margin: 0 0 10px;
+  color: #8b8b96;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
 .panelDash h1 {
   margin: 0;
-  color: #f8fafc;
-  font-size: 40px;
-  font-weight: 650;
-  letter-spacing: -0.04em;
-  line-height: 1.05;
+  color: #fafafa;
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
 }
 
 .panelDash .nameSkel {
-  width: min(280px, 70%);
-  height: 42px;
-  border-radius: 12px;
-  background: rgba(148, 163, 184, 0.12);
+  width: min(240px, 60%);
+  height: 36px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .panelDash .lead {
-  margin: 14px 0 0;
-  max-width: 42ch;
-  color: #94a3b8;
-  font-size: 16px;
-  line-height: 1.6;
+  margin: 10px 0 0;
+  max-width: 46ch;
+  color: #a1a1aa;
+  font-size: 14px;
+  line-height: 1.55;
 }
 
 .panelDash .waCard {
-  margin-top: 36px;
-  padding: 8px 22px 6px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 22px;
-  background: rgba(15, 23, 42, 0.78);
-  box-shadow: 0 18px 40px rgba(2, 6, 23, 0.22);
+  margin-top: 28px;
+  padding: 4px 18px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: #101114;
+  box-shadow: none;
 }
 
 .panelDash .waHead {
@@ -55,37 +58,49 @@ export const panelStyles = `
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 64px;
+  min-height: 52px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.panelDash .waHead.waHeadSolo {
+  border-bottom: 0;
 }
 
 .panelDash .waHead h2 {
   margin: 0;
-  color: #f1f5f9;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
+  color: #fafafa;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .panelDash .refresh {
-  height: 34px;
-  padding: 0 14px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 999px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
   background: transparent;
-  color: #cbd5e1;
+  color: #d4d4d8;
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
   cursor: pointer;
 }
 
 .panelDash .refresh:hover:not(:disabled) {
-  border-color: rgba(103, 232, 249, 0.45);
-  color: #ecfeff;
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.04);
+  color: #fafafa;
+}
+
+.panelDash .refresh:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.28);
+  outline-offset: 2px;
 }
 
 .panelDash .refresh:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
 }
 
@@ -96,103 +111,137 @@ export const panelStyles = `
 }
 
 .panelDash .waRow {
+  padding: 12px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.panelDash .waList .waRow:last-child {
+  border-bottom: 0;
+}
+
+.panelDash .waTopline {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 16px 0;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  column-gap: 12px;
+  row-gap: 2px;
 }
 
-.panelDash .waRow strong {
-  display: block;
-  color: #f8fafc;
-  font-size: 15px;
-  font-weight: 650;
+.panelDash .waTopline strong {
+  flex: 1 1 0;
+  min-width: 0;
+  color: #fafafa;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.011em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
-.panelDash .waRow p {
-  margin: 4px 0 0;
-  color: #94a3b8;
+.panelDash .waPhone {
+  flex: 1 0 100%;
+  order: 3;
+  margin: 2px 0 0;
+  color: #a1a1aa;
   font-size: 13px;
   line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.panelDash .waStatus {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  order: 2;
+  max-width: 100%;
 }
 
 .panelDash .pill {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 12px 0 10px;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1;
   white-space: nowrap;
 }
 
 .panelDash .pill::before {
   content: "";
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: currentColor;
 }
 
 .panelDash .pill.configurada {
-  color: #86efac;
-  background: rgba(34, 197, 94, 0.12);
-  border-color: rgba(34, 197, 94, 0.28);
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.1);
+  border-color: rgba(34, 197, 94, 0.22);
 }
 
 .panelDash .pill.sin-numero {
-  color: #cbd5e1;
-  background: rgba(148, 163, 184, 0.1);
-  border-color: rgba(148, 163, 184, 0.24);
+  color: #d4d4d8;
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .panelDash .pill.sin-configurar {
-  color: #fdba74;
-  background: rgba(249, 115, 22, 0.12);
-  border-color: rgba(249, 115, 22, 0.3);
+  color: #facc15;
+  background: rgba(234, 179, 8, 0.1);
+  border-color: rgba(234, 179, 8, 0.24);
 }
 
 .panelDash .waError {
-  margin: 0 0 16px;
-  color: #fecaca;
-  font-size: 14px;
+  margin: 12px 0;
+  color: #fca5a5;
+  font-size: 13px;
   line-height: 1.45;
+}
+
+.panelDash .waSkeleton {
+  padding: 12px 0 4px;
 }
 
 .panelDash .waSkeleton span {
   display: block;
-  height: 52px;
-  margin-bottom: 12px;
-  border-radius: 12px;
-  background: linear-gradient(
-    90deg,
-    rgba(148, 163, 184, 0.08),
-    rgba(148, 163, 184, 0.16),
-    rgba(148, 163, 184, 0.08)
-  );
-  background-size: 200% 100%;
+  height: 44px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
 }
 
 @media (max-width: 720px) {
   .panelDash h1 {
-    font-size: 32px;
+    font-size: 26px;
   }
 
   .panelDash .waCard {
-    padding-right: 16px;
-    padding-left: 16px;
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+}
+
+@media (max-width: 640px) {
+  .panelDash .waPhone {
+    order: 1;
   }
 
-  .panelDash .waRow {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 10px;
+  .panelDash .waStatus {
+    order: 2;
+    flex: 1 0 100%;
+    margin-left: 0;
+    margin-top: 8px;
+    justify-content: flex-start;
   }
 }
 `;

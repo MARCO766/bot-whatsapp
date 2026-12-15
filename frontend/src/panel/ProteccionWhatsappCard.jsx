@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  emparejarLineasWhatsapp,
+  leerLineasWhatsapp,
+  suscribirLineasWhatsapp,
+} from "./emparejarLineasWhatsapp";
 import {
   consultarEstadoWhatsapp,
   fetchProteccionWhatsapp,
@@ -83,6 +88,17 @@ function numeroDeAlerta(alerta) {
   return String(alerta?.nombre || "").trim();
 }
 
+function tituloFila(conexion, linea) {
+  if (conexion?.titulo) return conexion.titulo;
+  return linea?.nombre || "WhatsApp";
+}
+
+function telefonoFila(conexion, linea) {
+  const delPanel = String(conexion?.numero || "").trim();
+  if (delPanel) return delPanel;
+  return String(linea?.numero || "").trim();
+}
+
 export default function ProteccionWhatsappCard() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -90,6 +106,11 @@ export default function ProteccionWhatsappCard() {
   const [consultando, setConsultando] = useState({});
   const [errorLinea, setErrorLinea] = useState({});
   const consultandoRef = useRef({});
+  const conexiones = useSyncExternalStore(
+    suscribirLineasWhatsapp,
+    leerLineasWhatsapp,
+    leerLineasWhatsapp
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -148,7 +169,8 @@ export default function ProteccionWhatsappCard() {
   const lineas = Array.isArray(data?.lineas) ? data.lineas : [];
   const alertas = Array.isArray(data?.alertas) ? data.alertas : [];
   const hayConsultas = Boolean(data?.hayConsultas);
-  const sinLineas = !loading && !error && lineas.length === 0;
+  const filas = emparejarLineasWhatsapp(conexiones, lineas);
+  const sinLineas = !loading && !error && filas.length === 0;
 
   return (
     <section className="protCard" aria-labelledby="prot-whatsapp-title">
@@ -182,28 +204,42 @@ export default function ProteccionWhatsappCard() {
         </div>
       ) : null}
 
-      {!loading && !error && lineas.length > 0 ? (
+      {filas.length > 0 ? (
         <ul className="protList">
-          {lineas.map((linea) => {
-            const calidad = linea.qualityLabel || "Desconocida";
+          {filas.map((fila) => {
+            const linea = fila.proteccion;
+            const conexion = fila.conexion;
+            const calidad = linea ? linea.qualityLabel || "Desconocida" : "";
+            const telefono = telefonoFila(conexion, linea);
             return (
-              <li key={linea.conexionWhatsappId} className="protRow">
-                <div>
-                  <strong>{linea.nombre || "WhatsApp"}</strong>
-                  {linea.numero ? <p className="protMeta">{linea.numero}</p> : null}
-                  <p className="protMeta">Estado: {linea.status || "Sin consulta"}</p>
-                  <p className="protMeta">
-                    Límite: {linea.messagingLimitTier || "Sin consulta"}
-                    {" · "}
-                    Throughput: {linea.throughputLevel || "Sin consulta"}
-                  </p>
-                  <p className="protMeta">Última actualización: {formatearFecha(linea.consultadoEn)}</p>
-                  {mensajePermiso(linea.errorCodigo) ? (
-                    <p className="protMeta protPermiso">{mensajePermiso(linea.errorCodigo)}</p>
-                  ) : null}
-                  {errorLinea[linea.conexionWhatsappId] ? (
-                    <p className="protMeta protPermiso">{errorLinea[linea.conexionWhatsappId]}</p>
-                  ) : null}
+              <li key={fila.key} className="protRow">
+                <div className="protTopline">
+                  <strong>{tituloFila(conexion, linea)}</strong>
+                  <div className="protStatus">
+                    {conexion?.estado?.label ? (
+                      <span className={`pill ${conexion.estado.key}`}>{conexion.estado.label}</span>
+                    ) : null}
+                    {calidad ? (
+                      <span className={`protPill ${claseCalidad(calidad)}`}>{calidad}</span>
+                    ) : null}
+                  </div>
+                  {telefono ? <p className="protPhone">{telefono}</p> : null}
+                </div>
+                {linea ? (
+                  <div className="protDetails">
+                    <span className="protMeta">Estado: {linea.status || "Sin consulta"}</span>
+                    <span className="protMeta">Límite: {linea.messagingLimitTier || "Sin consulta"}</span>
+                    <span className="protMeta">Throughput: {linea.throughputLevel || "Sin consulta"}</span>
+                    <span className="protMeta">Última actualización: {formatearFecha(linea.consultadoEn)}</span>
+                  </div>
+                ) : null}
+                {linea && mensajePermiso(linea.errorCodigo) ? (
+                  <p className="protMeta protPermiso">{mensajePermiso(linea.errorCodigo)}</p>
+                ) : null}
+                {linea && errorLinea[linea.conexionWhatsappId] ? (
+                  <p className="protMeta protPermiso">{errorLinea[linea.conexionWhatsappId]}</p>
+                ) : null}
+                {linea ? (
                   <button
                     type="button"
                     className="protButton"
@@ -214,8 +250,7 @@ export default function ProteccionWhatsappCard() {
                       ? "Consultando con Meta..."
                       : "Consultar estado"}
                   </button>
-                </div>
-                <span className={`protPill ${claseCalidad(calidad)}`}>{calidad}</span>
+                ) : null}
               </li>
             );
           })}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, fetchAjustes } from "./ajustes/api";
+import { publicarLineasWhatsapp } from "./panel/emparejarLineasWhatsapp";
 import { panelStyles } from "./panel/styles";
 import ProteccionWhatsappCard from "./panel/ProteccionWhatsappCard";
 import { ESTADO_SIN_LINEAS, estadoDeLineaWhatsapp } from "./panel/whatsappEstado";
@@ -71,6 +72,12 @@ export default function Panel() {
   }, []);
 
   useEffect(() => {
+    publicarLineasWhatsapp(lineas);
+  }, [lineas]);
+
+  useEffect(() => () => publicarLineasWhatsapp([]), []);
+
+  useEffect(() => {
     let cancelled = false;
 
     leerEstadoWhatsapp()
@@ -110,7 +117,7 @@ export default function Panel() {
         </p>
 
         <section className="waCard" aria-labelledby="wa-status-title">
-          <div className="waHead">
+          <div className={mostrarLineas ? "waHead waHeadSolo" : "waHead"}>
             <h2 id="wa-status-title">WhatsApp</h2>
             <button type="button" className="refresh" onClick={cargar} disabled={loading}>
               {loading ? "Actualizando…" : "Actualizar"}
@@ -132,27 +139,16 @@ export default function Panel() {
 
           {sinLineas ? (
             <article className="waRow">
-              <div>
+              <div className="waTopline">
                 <strong>Sin líneas</strong>
-                <p>No hay una conexión de WhatsApp guardada.</p>
+                <div className="waStatus">
+                  <span className={`pill ${ESTADO_SIN_LINEAS.key}`}>{ESTADO_SIN_LINEAS.label}</span>
+                </div>
+                <p className="waPhone">No hay una conexión de WhatsApp guardada.</p>
               </div>
-              <span className={`pill ${ESTADO_SIN_LINEAS.key}`}>{ESTADO_SIN_LINEAS.label}</span>
             </article>
           ) : null}
 
-          {mostrarLineas ? (
-            <ul className="waList">
-              {lineas.map((linea) => (
-                <li key={linea.id} className="waRow">
-                  <div>
-                    <strong>{linea.titulo}</strong>
-                    {linea.numero ? <p>{linea.numero}</p> : null}
-                  </div>
-                  <span className={`pill ${linea.estado.key}`}>{linea.estado.label}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
         </section>
         <ProteccionWhatsappCard />
       </div>
