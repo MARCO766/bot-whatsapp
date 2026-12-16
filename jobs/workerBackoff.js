@@ -58,7 +58,11 @@ function esFalloSupabase(error) {
 }
 
 function esMotivoPausaSupabase(motivo) {
-  return motivo === "lock_verificacion_fallida";
+  return (
+    motivo === "lock_verificacion_fallida" ||
+    motivo === "schema_cache" ||
+    motivo === "lock_tabla_ausente"
+  );
 }
 
 function crearPausaSupabase(opciones = {}) {

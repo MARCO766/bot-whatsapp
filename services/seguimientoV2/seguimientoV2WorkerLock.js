@@ -16,13 +16,78 @@ function headers(extra = {}) {
   };
 }
 
-function esTablaLockAusente(err) {
-  const body = err?.response?.data;
-  const msg = String(body?.message || err?.message || "");
-  return (
-    body?.code === "42P01" ||
-    msg.includes("seguimiento_v2_worker_lock") ||
-    msg.includes("does not exist")
+function codigoRespuesta(err) {
+  const data = err?.response?.data;
+  if (!data || typeof data !== "object") return "";
+  return String(data.code || "").toUpperCase();
+}
+
+function textoErrorLock(err) {
+  const data = err?.response?.data;
+  const partes = [
+    err?.code,
+    err?.message,
+    data && typeof data === "object" ? data.code : "",
+    data && typeof data === "object" ? data.message : "",
+    typeof data === "string" ? data : "",
+  ];
+  return partes.filter(Boolean).join(" ").toLowerCase();
+}
+
+/**
+ * Solo el código PostgreSQL 42P01 es tabla ausente.
+ * PGRST205, schema cache, red, timeout y un mensaje que solo nombra
+ * la tabla se reintentan. null conserva el intento de adquirir el lock.
+ */
+function clasificarErrorLock(err) {
+  if (!err) return null;
+  const code = codigoRespuesta(err);
+  if (code === "42P01") return "lock_tabla_ausente";
+
+  const msg = textoErrorLock(err);
+  if (code === "PGRST205" || msg.includes("pgrst205") || msg.includes("schema cache")) {
+    return "schema_cache";
+  }
+
+  const red = String(err.code || "").toUpperCase();
+  if (
+    red === "ECONNABORTED" ||
+    red === "ETIMEDOUT" ||
+    red === "ECONNRESET" ||
+    red === "ECONNREFUSED" ||
+    red === "ENOTFOUND" ||
+    red === "EAI_AGAIN" ||
+    red === "ENETUNREACH" ||
+    red === "EHOSTUNREACH"
+  ) {
+    return "lock_verificacion_fallida";
+  }
+
+  const status = err.response?.status;
+  if (status === 429 || status === 502 || status === 503 || status === 504) {
+    return "lock_verificacion_fallida";
+  }
+  if (
+    code === "PGRST002" ||
+    msg.includes("pgrst002") ||
+    msg.includes("timeout") ||
+    msg.includes("socket hang up") ||
+    msg.includes("network error")
+  ) {
+    return "lock_verificacion_fallida";
+  }
+
+  if (msg.includes(TABLA_LOCK) || msg.includes("does not exist")) {
+    return "lock_verificacion_fallida";
+  }
+
+  return null;
+}
+
+function logFalloLock(motivo, fase) {
+  console.log(
+    motivo === "lock_tabla_ausente" ? "[SEG_V2_WORKER_LOCK_AUSENTE]" : "[SEG_V2_WORKER_LOCK_RETRY]",
+    { motivo, pid: process.pid, fase }
   );
 }
 
@@ -38,11 +103,9 @@ async function verificarTablaLockDisponible() {
     );
     return { ok: true };
   } catch (err) {
-    if (esTablaLockAusente(err)) {
-      return { ok: false, motivo: "lock_tabla_ausente" };
-    }
-    console.log("[SEG_V2_WORKER_LOCK] verificar tabla error:", err.response?.data || err.message);
-    return { ok: false, motivo: "lock_verificacion_fallida" };
+    const motivo = clasificarErrorLock(err) || "lock_verificacion_fallida";
+    console.log("[SEG_V2_WORKER_LOCK] verificar tabla error:", motivo, err.response?.data || err.message);
+    return { ok: false, motivo };
   }
 }
 
@@ -54,10 +117,7 @@ async function adquirirLockWorkerSeguimientoV2() {
 
   const verificacion = await verificarTablaLockDisponible();
   if (!verificacion.ok) {
-    console.log("[SEG_V2_WORKER_NO_LOCK_DISABLED]", {
-      motivo: verificacion.motivo,
-      pid: process.pid,
-    });
+    logFalloLock(verificacion.motivo, "verificar");
     return { acquired: false, motivo: verificacion.motivo };
   }
 
@@ -84,12 +144,10 @@ async function adquirirLockWorkerSeguimientoV2() {
       return { acquired: true, workerId, until: untilIso };
     }
   } catch (patchErr) {
-    if (esTablaLockAusente(patchErr)) {
-      console.log("[SEG_V2_WORKER_NO_LOCK_DISABLED]", {
-        motivo: "lock_tabla_ausente",
-        pid: process.pid,
-      });
-      return { acquired: false, motivo: "lock_tabla_ausente" };
+    const motivoPatch = clasificarErrorLock(patchErr);
+    if (motivoPatch) {
+      logFalloLock(motivoPatch, "patch");
+      return { acquired: false, motivo: motivoPatch };
     }
     console.log("[SEG_V2_WORKER_LOCK] patch error:", patchErr.response?.data || patchErr.message);
   }
@@ -103,12 +161,10 @@ async function adquirirLockWorkerSeguimientoV2() {
     console.log("[SEG_V2_WORKER_LOCK_ACQUIRED]", { workerId, until: untilIso, via: "insert" });
     return { acquired: true, workerId, until: untilIso };
   } catch (insertErr) {
-    if (esTablaLockAusente(insertErr)) {
-      console.log("[SEG_V2_WORKER_NO_LOCK_DISABLED]", {
-        motivo: "lock_tabla_ausente",
-        pid: process.pid,
-      });
-      return { acquired: false, motivo: "lock_tabla_ausente" };
+    const motivoInsert = clasificarErrorLock(insertErr);
+    if (motivoInsert) {
+      logFalloLock(motivoInsert, "insert");
+      return { acquired: false, motivo: motivoInsert };
     }
     const status = insertErr.response?.status;
     if (status !== 409 && status !== 23505) {
@@ -139,5 +195,6 @@ module.exports = {
   adquirirLockWorkerSeguimientoV2,
   liberarLockWorkerSeguimientoV2,
   verificarTablaLockDisponible,
+  clasificarErrorLock,
   LOCK_TTL_MS,
 };

@@ -11,8 +11,8 @@ let procesando = false;
 let intervalId = null;
 const pausaSupabase = crearPausaSupabase();
 
-/** Fallos de config/esquema: apagan el worker. Errores temporales no. */
-const MOTIVOS_LOCK_PERMANENTE = ["sin_supabase", "lock_tabla_ausente"];
+/** Solo falta de configuración. La tabla ausente y los fallos temporales reintentan. */
+const MOTIVOS_LOCK_PERMANENTE = ["sin_supabase"];
 
 function esMotivoLockPermanente(motivo) {
   return MOTIVOS_LOCK_PERMANENTE.includes(motivo);

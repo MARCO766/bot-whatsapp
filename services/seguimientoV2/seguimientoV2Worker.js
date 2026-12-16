@@ -294,8 +294,10 @@ async function procesarSeguimientosV2Vencidos(opts = {}) {
 
   const lock = await adquirirLockWorkerSeguimientoV2();
   if (!lock.acquired) {
-    // Error temporal de red/Supabase: omitir ciclo (skipped). No apagar worker.
-    // Solo config ausente o tabla de lock inexistente → no_lock_db (apagado seguro).
+    // Sin lock no se listan pendientes.
+    // sin_supabase y lock_tabla_ausente informan no_lock_db.
+    // El job solo apaga el intervalo si falta la configuración.
+    // Tabla ausente, caché y red reintentan con backoff.
     const sinLockDb = ["sin_supabase", "lock_tabla_ausente"].includes(lock.motivo);
     if (sinLockDb) {
       return { procesados: 0, enviados: 0, lock: "no_lock_db", motivo: lock.motivo };
