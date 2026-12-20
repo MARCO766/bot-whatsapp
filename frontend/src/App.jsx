@@ -18,6 +18,12 @@ import { titleForVista } from "./constants/pageTitle";
 
 const NAV_BLOCKED_SIN_WHATSAPP = new Set(["inbox", "flujos", "clientes"]);
 const VISTAS_SIN_ONBOARDING = new Set(["ajustes", "mi-plan"]);
+const UI_OCULTAR_CAMPANAS = true;
+
+function vistaPermitida(id) {
+  if (UI_OCULTAR_CAMPANAS && id === "campañas") return "panel";
+  return id;
+}
 
 function TopbarClock() {
   const [now, setNow] = useState(() => new Date());
@@ -38,7 +44,12 @@ function TopbarClock() {
 }
 
 export default function App() {
-  const [vista, setVista] = useState(() => localStorage.getItem("macbot_vista") || "panel");
+  const [vista, setVistaState] = useState(() =>
+    vistaPermitida(localStorage.getItem("macbot_vista") || "panel")
+  );
+  const setVista = useCallback((id) => {
+    setVistaState(vistaPermitida(id));
+  }, []);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [search, setSearch] = useState("");
   const [showActivity, setShowActivity] = useState(false);
@@ -153,6 +164,10 @@ export default function App() {
     if (needsOnboarding && NAV_BLOCKED_SIN_WHATSAPP.has(itemId)) {
       return;
     }
+    if (UI_OCULTAR_CAMPANAS && itemId === "campañas") {
+      setVista("panel");
+      return;
+    }
     setVista(itemId);
   }
 
@@ -184,7 +199,12 @@ export default function App() {
     if (vista === "activadores") return <Activadores />;
     if (vista === "etiquetas") return <Etiquetas />;
     if (vista === "metricas") return <Metricas />;
-    if (vista === "campañas") return <Campañas />;
+    if (vista === "campañas") {
+      if (UI_OCULTAR_CAMPANAS) {
+        return <Panel cambiarVista={setVista} onboarding={onboarding} />;
+      }
+      return <Campañas />;
+    }
     if (vista === "clientes") return <Clientes cambiarVista={setVista} />;
     if (vista === "ajustes" || vista === "mi-plan")
       return <Ajustes cambiarVista={setVista} seccionInicial={vista === "mi-plan" ? "plan" : undefined} />;
@@ -237,7 +257,9 @@ export default function App() {
         </button>
 
         <nav>
-          {menu.map((item) => {
+          {menu
+            .filter((item) => !(UI_OCULTAR_CAMPANAS && item.id === "campañas"))
+            .map((item) => {
             const blocked = isNavBlocked(item.id);
             const navTitle = blocked
               ? "Conecta WhatsApp primero"
@@ -341,9 +363,11 @@ export default function App() {
               <span className="notifDot" />
             </button>
 
-            <button className="glowBtn" onClick={() => setVista("campañas")}>
-              + Nueva campaña
-            </button>
+            {!UI_OCULTAR_CAMPANAS && (
+              <button className="glowBtn" onClick={() => setVista("campañas")}>
+                + Nueva campaña
+              </button>
+            )}
           </div>
         </header>
 
