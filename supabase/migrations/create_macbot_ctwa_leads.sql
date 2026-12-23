@@ -14,6 +14,8 @@ create table if not exists public.macbot_ctwa_leads (
   conexion_whatsapp_id uuid null,
   message_id text not null,
   ctwa_ad_id text not null,
+  source_type text null,
+  evento_en timestamptz null,
   created_at timestamptz not null default now(),
   constraint macbot_ctwa_leads_message_id_nonempty
     check (char_length(trim(message_id)) > 0),
@@ -37,7 +39,16 @@ comment on column public.macbot_ctwa_leads.message_id is
   'WhatsApp message.id (wamid). Clave de idempotencia junto con usuario_id.';
 
 comment on column public.macbot_ctwa_leads.ctwa_ad_id is
-  'referral.source_id normalizado (trim). Snapshot del anuncio; no decide routing.';
+  'referral.source_id normalizado (trim). Snapshot del origen; no decide routing. No implica por sí solo que sea un anuncio.';
+
+comment on column public.macbot_ctwa_leads.source_type is
+  'referral.source_type tal como llegó (p.ej. ad o post). NULL si Meta no lo envió o en filas anteriores a esta columna.';
+
+comment on column public.macbot_ctwa_leads.evento_en is
+  'Fecha original del mensaje WhatsApp (message.timestamp). Distinta de created_at, que es la hora de inserción.';
+
+comment on column public.macbot_ctwa_leads.created_at is
+  'Hora de inserción en el ledger. No sustituye a evento_en para ordenar el origen respecto de una compra.';
 
 -- Idempotencia durable (retries Meta, multi-instancia Render)
 create unique index if not exists macbot_ctwa_leads_usuario_message_unique
@@ -46,6 +57,9 @@ create unique index if not exists macbot_ctwa_leads_usuario_message_unique
 -- Conteos / rangos futuros por tenant
 create index if not exists macbot_ctwa_leads_usuario_created_idx
   on public.macbot_ctwa_leads (usuario_id, created_at desc);
+
+create index if not exists macbot_ctwa_leads_cliente_evento_idx
+  on public.macbot_ctwa_leads (usuario_id, cliente_numero, conexion_whatsapp_id, evento_en desc);
 
 -- FK usuario: patrón confirmado en meta_capi_leads_enviados, meta_ads_*, flujos_carpetas, etc.
 -- ON DELETE CASCADE: al borrar el usuario CRM se limpia su ledger.

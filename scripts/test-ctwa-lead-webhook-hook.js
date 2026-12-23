@@ -49,13 +49,17 @@ function noneExists() {
   return async () => false;
 }
 
+const TS = "1735689600";
+const EVENTO_EN = new Date(Number(TS) * 1000).toISOString();
+
 function ctwaMessage(overrides = {}) {
   return {
     id: "wamid.HOOK_1",
     from: FROM,
+    timestamp: TS,
     type: "text",
     text: { body: "hola" },
-    referral: { source_id: AD1 },
+    referral: { source_id: AD1, source_type: "ad" },
     ...overrides,
   };
 }
@@ -79,6 +83,8 @@ function ctwaMessage(overrides = {}) {
     assert(registrar.calls[0].messageId === "wamid.HOOK_1", "messageId");
     assert(registrar.calls[0].ctwaAdId === AD1, "ctwaAdId");
     assert(registrar.calls[0].conexionWhatsappId === CONN.id, "conexion");
+    assert(registrar.calls[0].sourceType === "ad", "sourceType");
+    assert(registrar.calls[0].eventoEn === EVENTO_EN, "eventoEn original");
   });
 
   await checkAsync("2. mensaje normal sin source_id → no registra", async () => {
@@ -280,6 +286,48 @@ function ctwaMessage(overrides = {}) {
       evaluarCapacidad: allowCap(),
     });
     assert(registrar.calls[0].conexionWhatsappId === null, "null");
+  });
+
+  await checkAsync("source_type post se conserva y no cambia el source_id", async () => {
+    const registrar = makeRegistrar();
+    const r = await intentarRegistrarLeadCtwaWebhook({
+      message: ctwaMessage({
+        id: "wamid.POST",
+        referral: { source_id: "120363post", source_type: "post" },
+      }),
+      from: FROM,
+      usuarioIdWebhook: U1,
+      conexionWebhook: CONN,
+      registrar,
+      existe: noneExists(),
+      evaluarCapacidad: allowCap(),
+    });
+    assert(r.registered, "sigue registrando el origen");
+    assert(registrar.calls[0].ctwaAdId === "120363post", "source_id intacto");
+    assert(registrar.calls[0].sourceType === "post", "source_type post");
+    assert(registrar.calls[0].eventoEn === EVENTO_EN, "fecha original");
+  });
+
+  await checkAsync("sin source_type ni timestamp → null, sin inventar ad ni hora", async () => {
+    const registrar = makeRegistrar();
+    const msg = ctwaMessage({
+      id: "wamid.SIN_META",
+      referral: { source_id: AD1 },
+    });
+    delete msg.timestamp;
+    const r = await intentarRegistrarLeadCtwaWebhook({
+      message: msg,
+      from: FROM,
+      usuarioIdWebhook: U1,
+      conexionWebhook: CONN,
+      registrar,
+      existe: noneExists(),
+      evaluarCapacidad: allowCap(),
+    });
+    assert(r.registered, "registra");
+    assert(registrar.calls[0].ctwaAdId === AD1, "source_id");
+    assert(registrar.calls[0].sourceType === null, "sourceType null");
+    assert(registrar.calls[0].eventoEn === null, "eventoEn null");
   });
 
   console.log(`\nPASS ${passed} checks (ctwa lead webhook hook)`);

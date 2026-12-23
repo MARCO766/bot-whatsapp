@@ -76,6 +76,8 @@ function baseParams(overrides = {}) {
     conexionWhatsappId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
     messageId: WAMID_1,
     ctwaAdId: AD1,
+    sourceType: "ad",
+    eventoEn: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -95,7 +97,9 @@ function baseParams(overrides = {}) {
       return (
         p.message_id === WAMID_1 &&
         p.ctwa_ad_id === AD1 &&
-        p.cliente_numero === NUM_A
+        p.cliente_numero === NUM_A &&
+        p.source_type === "ad" &&
+        p.evento_en === "2026-01-01T00:00:00.000Z"
       );
     })()
   );
@@ -264,6 +268,77 @@ function baseParams(overrides = {}) {
       );
       assert(r.registered === true, "registered");
       assert(post.calls[0].body.conexion_whatsapp_id === null, "null en body");
+    }
+  );
+
+  await checkAsync(
+    "12. source_type post y evento_en se conservan en el INSERT",
+    async () => {
+      const post = createIdempotentPostMock();
+      const r = await registrarEntradaCtwa(
+        baseParams({
+          messageId: "wamid.POST",
+          ctwaAdId: "120363post",
+          sourceType: "  post  ",
+          eventoEn: "2026-03-04T15:16:17.000Z",
+        }),
+        { post }
+      );
+      assert(r.registered === true, "registered");
+      assert(post.calls[0].body.ctwa_ad_id === "120363post", "source_id intacto");
+      assert(post.calls[0].body.source_type === "post", "source_type post");
+      assert(
+        post.calls[0].body.evento_en === "2026-03-04T15:16:17.000Z",
+        "fecha original"
+      );
+    }
+  );
+
+  check(
+    "source_type y evento_en ausentes quedan null, sin inventar ad ni hora",
+    (() => {
+      const p = normalizarPayloadEntradaCtwa(
+        baseParams({ sourceType: undefined, eventoEn: undefined })
+      );
+      return p.source_type === null && p.evento_en === null && p.ctwa_ad_id === AD1;
+    })()
+  );
+
+  check(
+    "evento_en inválido queda null y no bloquea el resto del payload",
+    (() => {
+      const p = normalizarPayloadEntradaCtwa(
+        baseParams({ eventoEn: "fecha-invalida" })
+      );
+      return p.evento_en === null && p.message_id === WAMID_1;
+    })()
+  );
+
+  await checkAsync(
+    "reintento del mismo message_id no reescribe source_type ni evento_en",
+    async () => {
+      const post = createIdempotentPostMock();
+      await registrarEntradaCtwa(
+        baseParams({
+          messageId: "wamid.KEEP",
+          sourceType: "ad",
+          eventoEn: "2026-01-01T00:00:00.000Z",
+        }),
+        { post }
+      );
+      const segundo = await registrarEntradaCtwa(
+        baseParams({
+          messageId: "wamid.KEEP",
+          sourceType: "post",
+          eventoEn: "2026-06-01T00:00:00.000Z",
+        }),
+        { post }
+      );
+      const fila = [...post.store.values()][0];
+      assert(segundo.duplicate === true, "duplicate");
+      assert(post.store.size === 1, "sigue 1 fila");
+      assert(fila.source_type === "ad", "no reescribe source_type");
+      assert(fila.evento_en === "2026-01-01T00:00:00.000Z", "no reescribe evento_en");
     }
   );
 

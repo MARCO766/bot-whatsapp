@@ -8,6 +8,8 @@
  */
 const {
   extractCtwaAdIdFromMessage,
+  extractCtwaSourceTypeFromMessage,
+  extractCtwaEventoEnFromMessage,
   normalizeCtwaAdId,
 } = require("../services/ctwaAdIdThread");
 
@@ -137,6 +139,57 @@ check(
     };
     return opts.esPrimerMensaje === true && opts.ctwaAdId === "1";
   })()
+);
+
+check(
+  "5. source_type ad se conserva con trim",
+  extractCtwaSourceTypeFromMessage({
+    referral: { source_id: "1", source_type: "  ad  " },
+  }) === "ad"
+);
+check(
+  "5. source_type post no se convierte en ad",
+  extractCtwaSourceTypeFromMessage({
+    referral: { source_id: "120363post", source_type: "post" },
+  }) === "post"
+);
+check(
+  "5. source_type ausente → null, no se asume ad",
+  extractCtwaSourceTypeFromMessage({
+    referral: { source_id: "1" },
+  }) === null
+);
+check(
+  "5. source_type vacío → null",
+  extractCtwaSourceTypeFromMessage({
+    referral: { source_id: "1", source_type: "   " },
+  }) === null
+);
+check(
+  "5. extraer source_type no cambia el source_id",
+  extractCtwaAdIdFromMessage({
+    referral: { source_id: "120363post", source_type: "post" },
+  }) === "120363post"
+);
+
+const TS = "1735689600";
+check(
+  "6. timestamp unix del mensaje → ISO original",
+  extractCtwaEventoEnFromMessage({ timestamp: TS }) ===
+    new Date(Number(TS) * 1000).toISOString()
+);
+check(
+  "6. timestamp numérico también se acepta",
+  extractCtwaEventoEnFromMessage({ timestamp: 1735689600 }) ===
+    new Date(1735689600 * 1000).toISOString()
+);
+check(
+  "6. timestamp ausente → null, no usa la hora actual",
+  extractCtwaEventoEnFromMessage({ referral: { source_id: "1" } }) === null
+);
+check(
+  "6. timestamp inválido → null",
+  extractCtwaEventoEnFromMessage({ timestamp: "no-es-fecha" }) === null
 );
 
 console.log(`\nTodas las pruebas OK (${passed})`);

@@ -40,6 +40,8 @@ const {
 const { calcularEsPrimerMensaje } = require("../services/firstMessageService");
 const {
   extractCtwaAdIdFromMessage,
+  extractCtwaSourceTypeFromMessage,
+  extractCtwaEventoEnFromMessage,
 } = require("../services/ctwaAdIdThread");
 const {
   registrarEntradaCtwa,
@@ -273,6 +275,8 @@ async function intentarRegistrarLeadCtwaWebhook({
       conexionWhatsappId: conexionWebhook?.id ?? null,
       messageId: message.id,
       ctwaAdId,
+      sourceType: extractCtwaSourceTypeFromMessage(message),
+      eventoEn: extractCtwaEventoEnFromMessage(message),
     });
   } catch (error) {
     console.error(

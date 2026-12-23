@@ -529,6 +529,15 @@ function lineasDesde(inicio, marca) {
   assert(optsDe(apertura).esPrimerMensaje === true, "abrir A debe calcular esPrimerMensaje true");
   assert(optsDe(apertura).ctwaAdId === AD_A, "abrir A debe recibir source_id recortado, no el ctwa_clid");
   assert(optsDe(apertura).ctwaAdId !== "CLICK-NO-ES-AD-ID", "ctwa_clid no es el Ad ID");
+  assert(store.leads.length === 1, "el lead CTWA de A debe quedar en el ledger simulado");
+  assert(store.leads[0].ctwa_ad_id === AD_A, "el ledger guarda source_id, no ctwa_clid");
+  assert(store.leads[0].source_type === "ad", "el ledger conserva source_type");
+  assert(
+    typeof store.leads[0].evento_en === "string" && store.leads[0].evento_en.includes("T"),
+    "el ledger conserva la fecha original del mensaje"
+  );
+  assert(store.leads[0].cliente_numero === FROM, "el ledger queda ligado al contacto");
+  assert(store.leads[0].conexion_whatsapp_id === CONN, "el ledger queda ligado a la línea");
   assert(apertura.result === true, "el anuncio A debe ejecutar el flujo A");
   assert(sesionA.flujo_id === FLOW_A, "la sesión creada es de A");
   assert(sesionA.status === "active", "A sigue active");

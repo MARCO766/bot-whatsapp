@@ -46,7 +46,15 @@ function supabaseError(message, cause) {
 /**
  * Normaliza y valida el payload del ledger.
  * No usa normalizeAdId (routing). Solo trim de source_id / message.id.
- * @returns {{ usuario_id: string, cliente_numero: string, conexion_whatsapp_id: string|null, message_id: string, ctwa_ad_id: string }}
+ * @returns {{
+ *   usuario_id: string,
+ *   cliente_numero: string,
+ *   conexion_whatsapp_id: string|null,
+ *   message_id: string,
+ *   ctwa_ad_id: string,
+ *   source_type: string|null,
+ *   evento_en: string|null
+ * }}
  */
 function normalizarPayloadEntradaCtwa({
   usuarioId,
@@ -54,6 +62,8 @@ function normalizarPayloadEntradaCtwa({
   conexionWhatsappId,
   messageId,
   ctwaAdId,
+  sourceType,
+  eventoEn,
 } = {}) {
   const usuario_id = String(usuarioId ?? "").trim();
   if (!usuario_id) {
@@ -81,12 +91,27 @@ function normalizarPayloadEntradaCtwa({
     conexion_whatsapp_id = c || null;
   }
 
+  let source_type = null;
+  if (sourceType != null && String(sourceType).trim() !== "") {
+    source_type = String(sourceType).trim();
+  }
+
+  let evento_en = null;
+  if (eventoEn != null && String(eventoEn).trim() !== "") {
+    const parsed = new Date(String(eventoEn).trim());
+    if (!Number.isNaN(parsed.getTime())) {
+      evento_en = parsed.toISOString();
+    }
+  }
+
   return {
     usuario_id,
     cliente_numero,
     conexion_whatsapp_id,
     message_id,
     ctwa_ad_id,
+    source_type,
+    evento_en,
   };
 }
 
@@ -145,6 +170,8 @@ async function existeEntradaCtwa(usuarioId, messageId, deps = {}) {
  * @param {string|null|undefined} [params.conexionWhatsappId]
  * @param {string} params.messageId
  * @param {string} params.ctwaAdId
+ * @param {string|null|undefined} [params.sourceType]
+ * @param {string|null|undefined} [params.eventoEn]
  * @param {{ post?: Function, supabaseUrl?: string }} [deps] solo para tests
  * @returns {Promise<{ registered: boolean, duplicate: boolean, row?: object|null }>}
  */
