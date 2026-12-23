@@ -13,6 +13,7 @@ import {
 import FlujoCampanaSelect from "./metricas/FlujoCampanaSelect";
 import MetricasPeriodoSelector from "./metricas/MetricasPeriodoSelector";
 import RevenuePremiumSection from "./metricas/revenue/RevenuePremiumSection";
+import VentasPorAnunciosSection from "./metricas/ventasAnuncios/VentasPorAnunciosSection";
 import MetaAdsConnectModal, { MetaAdsCompactCard, META_CAMPAIGN_TODAS } from "./metricas/MetaAdsSection";
 import { useMetaAdsCampaigns } from "./metricas/useMetaAdsCampaigns";
 import ConexionLineaTabs from "./components/conexion/ConexionLineaTabs";
@@ -175,6 +176,7 @@ export default function Metricas() {
   const [periodoToast, setPeriodoToast] = useState("");
   const [flujoId, setFlujoId] = useState("");
   const [premiumOpen, setPremiumOpen] = useState(false);
+  const [ventasAnunciosOpen, setVentasAnunciosOpen] = useState(false);
   const [diagnosticoOpen, setDiagnosticoOpen] = useState(false);
   const [tendenciaOpen, setTendenciaOpen] = useState(false);
   const premiumReloadRef = useRef(null);
@@ -585,6 +587,11 @@ export default function Metricas() {
         open={premiumOpen}
         onToggle={() => setPremiumOpen((value) => !value)}
         reloadRef={premiumReloadRef}
+      />
+
+      <VentasPorAnunciosSection
+        open={ventasAnunciosOpen}
+        onToggle={() => setVentasAnunciosOpen((value) => !value)}
       />
 
       {periodoToast ? <div className="metricasPeriodoToast">{periodoToast}</div> : null}
