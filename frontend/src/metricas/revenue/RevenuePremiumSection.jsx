@@ -32,6 +32,7 @@ export default function RevenuePremiumSection({
   open = false,
   onToggle,
   reloadRef,
+  consultaAplicada = null,
 }) {
   const openRef = useRef(open);
   openRef.current = open;
@@ -41,7 +42,8 @@ export default function RevenuePremiumSection({
     conexionSeleccionadaId,
     conexionesLoading,
     customRange,
-    open
+    open,
+    consultaAplicada
   );
   const [monedaLocal, setMonedaLocal] = useState("BOB");
 

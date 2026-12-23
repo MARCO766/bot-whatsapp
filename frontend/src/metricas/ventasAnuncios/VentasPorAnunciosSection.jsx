@@ -1,39 +1,17 @@
-import React from "react";
+import VentasPorAnunciosPanel from "./VentasPorAnunciosPanel";
 
-const PENDING_LABEL = "Pendiente de implementación";
-
-const KPI_ITEMS = [
-  {
-    key: "leads",
-    titulo: "Leads únicos",
-    icono: "⚡",
-    color: "green",
-    detalle: "Personas atribuidas a anuncios",
-  },
-  {
-    key: "ventas",
-    titulo: "Ventas",
-    icono: "💎",
-    color: "purple",
-    detalle: "Conversiones atribuidas a anuncios",
-  },
-  {
-    key: "ingresos",
-    titulo: "Ingresos",
-    icono: "🚀",
-    color: "orange",
-    detalle: "Monto atribuido a anuncios",
-  },
-];
-
-const TABLE_COLUMNS = [
-  { key: "anuncio", label: "Anuncio" },
-  { key: "leads", label: "Leads" },
-  { key: "entradas", label: "Entradas" },
-  { key: "ventas", label: "Ventas" },
-];
-
-export default function VentasPorAnunciosSection({ open = false, onToggle }) {
+export default function VentasPorAnunciosSection({
+  open = false,
+  onToggle,
+  periodo = "hoy",
+  customRange = null,
+  flujoId = "",
+  conexionSeleccionadaId = null,
+  conexionesLoading = false,
+  consultaAplicada = null,
+  filtrosPendientes = false,
+  reloadRef,
+}) {
   return (
     <section
       className={`ventasAnunciosSection panelCard${open ? " is-open" : ""}`}
@@ -51,7 +29,7 @@ export default function VentasPorAnunciosSection({ open = false, onToggle }) {
         <span className="ventasAnunciosTitleBlock">
           <h2 id="ventas-anuncios-title">📣 Ventas por anuncios</h2>
           <p className="ventasAnunciosHint">
-            Leads, entradas, ventas e ingresos atribuidos a cada anuncio
+            Leads y entradas por ID de origen. Las ventas del periodo aún no están atribuidas.
           </p>
         </span>
         <span className="ventasAnunciosDisclosure__chevron" aria-hidden="true">
@@ -60,50 +38,16 @@ export default function VentasPorAnunciosSection({ open = false, onToggle }) {
       </button>
 
       {open ? (
-        <div id="ventas-anuncios-panel">
-          <div className="ventasAnunciosKpiGrid">
-            {KPI_ITEMS.map((item) => (
-              <div key={item.key} className={`mainCard ${item.color} ventasAnunciosKpi`}>
-                <div className="cardTop">
-                  <div className="icon">{item.icono}</div>
-                  <strong className="ventasAnunciosKpiTitle">{item.titulo}</strong>
-                </div>
-                <p className="ventasAnunciosPendingValue">{PENDING_LABEL}</p>
-                <span className="ventasAnunciosKpiChip">{item.detalle}</span>
-              </div>
-            ))}
-          </div>
-
-          <div className="ventasAnunciosTableBlock">
-            <div className="ventasAnunciosTableHead">
-              <h3>Tabla de anuncios</h3>
-              <p>Desglose por anuncio del periodo seleccionado.</p>
-            </div>
-            <div className="ventasAnunciosTableWrap">
-              <table className="ventasAnunciosTable">
-                <thead>
-                  <tr>
-                    {TABLE_COLUMNS.map((column) => (
-                      <th key={column.key} scope="col">
-                        {column.label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td colSpan={TABLE_COLUMNS.length}>
-                      <div className="ventasAnunciosEmpty">
-                        <strong>{PENDING_LABEL}</strong>
-                        <p>La atribución real por anuncio se conectará en una etapa posterior.</p>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
+        <VentasPorAnunciosPanel
+          periodo={periodo}
+          customRange={customRange}
+          flujoId={flujoId}
+          conexionSeleccionadaId={conexionSeleccionadaId}
+          conexionesLoading={conexionesLoading}
+          consultaAplicada={consultaAplicada}
+          filtrosPendientes={filtrosPendientes}
+          reloadRef={reloadRef}
+        />
       ) : null}
     </section>
   );
@@ -187,12 +131,102 @@ const sectionStyles = `
   color: #cbd5e1;
   letter-spacing: 0.02em;
 }
-.ventasAnunciosKpi p.ventasAnunciosPendingValue {
+.ventasAnunciosKpi p.ventasAnunciosValor,
+.ventasAnunciosValor {
   margin: 8px 0 0;
+  font-size: 18px;
+  font-weight: 900;
+  line-height: 1.2;
+  color: #e2e8f0;
+}
+.ventasAnunciosAviso,
+.ventasAnunciosAvisoSecundario,
+.ventasAnunciosHora {
+  margin: 0 0 10px;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ventasAnunciosAviso {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(251,191,36,.08);
+  border: 1px solid rgba(251,191,36,.22);
+  color: #fde68a;
+  font-weight: 700;
+}
+.ventasAnunciosAvisoSecundario,
+.ventasAnunciosHora {
+  color: #94a3b8;
+}
+.ventasAnunciosEstado {
+  margin: 0 0 12px;
+  padding: 14px 12px;
+  border-radius: 14px;
+  background: rgba(255,255,255,.04);
+  border: 1px solid rgba(148,163,184,.12);
+  color: #e2e8f0;
+}
+.ventasAnunciosEstado p {
+  margin: 6px 0 10px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+.ventasAnunciosEstadoWarn {
+  border-color: rgba(251,191,36,.28);
+}
+.ventasAnunciosMonedas {
+  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+}
+.ventasAnunciosMonedaFila {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #e2e8f0;
   font-size: 13px;
   font-weight: 800;
-  line-height: 1.3;
-  color: #e2e8f0;
+}
+.ventasAnunciosSinLinea {
+  margin: 0 0 12px;
+  padding: 12px;
+  border-radius: 16px;
+  background: rgba(255,255,255,.035);
+  border: 1px solid rgba(148,163,184,.12);
+}
+.ventasAnunciosSinLinea h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.ventasAnunciosSinLinea p {
+  margin: 0 0 8px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+.ventasAnunciosSinLineaGrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.ventasAnunciosSinLineaGrid span {
+  display: block;
+  color: #94a3b8;
+  font-size: 11px;
+}
+.ventasAnunciosSinLineaGrid strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 16px;
+}
+.ventasAnunciosPager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+  color: #94a3b8;
+  font-size: 12px;
 }
 .ventasAnunciosKpiChip {
   display: inline-flex;
@@ -272,7 +306,8 @@ const sectionStyles = `
   line-height: 1.4;
 }
 @media (max-width: 760px) {
-  .ventasAnunciosKpiGrid { grid-template-columns: 1fr; }
+  .ventasAnunciosKpiGrid,
+  .ventasAnunciosSinLineaGrid { grid-template-columns: 1fr; }
   .ventasAnunciosDisclosure h2 { font-size: 18px; }
 }
 `;

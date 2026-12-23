@@ -17,10 +17,16 @@ import { RT } from "../realtime/events";
 import { apiConexionWhatsappParam } from "../utils/conexionesInbox";
 import { metricasSectionView } from "./metricasSectionView";
 import {
+  RECARGAR_METRICAS_POR_CAMBIO_DE_FILTROS,
+  RECARGAR_METRICAS_POR_SOCKET,
+  filtrosPendientesDeConsulta,
+  firmaConsultaMetricas,
+  paramsDeAperturaSeccion,
+} from "./cargaManual";
+import {
   METRICAS_SECTION_OPEN_DELAY_MS,
   buildMetricasCacheKey,
   dropMetricasCacheExceptUser,
-  invalidateMetricasSections,
   isMetricasCacheFresh,
   loadMetricasCached,
   metricasCacheEpoch,
@@ -97,6 +103,7 @@ export function useMetricas(
   const [pending, setPending] = useState(initialPending);
   const [sectionError, setSectionError] = useState(initialSectionError);
   const [authError, setAuthError] = useState(null);
+  const [consultaAplicada, setConsultaAplicada] = useState(null);
   const requestSeqRef = useRef(0);
   const lazyGenRef = useRef({ series: 0, diagnostico: 0 });
   const seriesOpenRef = useRef(seriesOpen);
@@ -105,6 +112,8 @@ export function useMetricas(
   const dataRef = useRef({ series: null, diagnostico: null });
   const appliedRef = useRef({ series: null, diagnostico: null });
   const keyNowRef = useRef({ series: null, diagnostico: null });
+  const inicioRef = useRef(false);
+  const nucleoEnCursoRef = useRef(null);
   seriesOpenRef.current = seriesOpen;
   diagnosticoOpenRef.current = diagnosticoOpen;
   usuarioIdRef.current = usuarioId;
@@ -119,24 +128,41 @@ export function useMetricas(
     conexionWhatsappId != null &&
     !(params.periodo === "custom" && (!params.desde || !params.hasta));
 
-  const cacheKeyFor = useCallback(
-    (section) =>
+  const paramsRef = useRef(params);
+  const filtersReadyRef = useRef(filtersReady);
+  const consultaAplicadaRef = useRef(consultaAplicada);
+  paramsRef.current = params;
+  filtersReadyRef.current = filtersReady;
+  consultaAplicadaRef.current = consultaAplicada;
+
+  const filtrosPendientes = filtrosPendientesDeConsulta(params, consultaAplicada);
+
+  const cacheKeyForParams = useCallback(
+    (section, source) =>
       buildMetricasCacheKey({
         usuarioId,
-        periodo: params.periodo,
-        desde: params.desde || null,
-        hasta: params.hasta || null,
-        flujoId: params.flujo_id || null,
-        conexionWhatsappId: params.conexion_whatsapp_id || null,
+        periodo: source.periodo,
+        desde: source.desde || null,
+        hasta: source.hasta || null,
+        flujoId: source.flujo_id || null,
+        conexionWhatsappId: source.conexion_whatsapp_id || null,
         section,
       }),
-    [usuarioId, params]
+    [usuarioId]
   );
 
-  const seriesKeyNow = useMemo(() => cacheKeyFor("series"), [cacheKeyFor]);
+  const paramsApertura = paramsDeAperturaSeccion({
+    seleccionados: params,
+    aplicados: consultaAplicada,
+    pendientes: filtrosPendientes,
+  });
+  const seriesKeyNow = useMemo(
+    () => cacheKeyForParams("series", paramsApertura),
+    [cacheKeyForParams, paramsApertura]
+  );
   const diagnosticoKeyNow = useMemo(
-    () => cacheKeyFor("diagnostico"),
-    [cacheKeyFor]
+    () => cacheKeyForParams("diagnostico", paramsApertura),
+    [cacheKeyForParams, paramsApertura]
   );
   keyNowRef.current.series = seriesKeyNow;
   keyNowRef.current.diagnostico = diagnosticoKeyNow;
@@ -160,7 +186,9 @@ export function useMetricas(
   }, [conexionWhatsappId, conexionesLoading]);
 
   const loadCore = useCallback(async () => {
-    if (!filtersReady) {
+    const ready = filtersReadyRef.current;
+    const paramsConsulta = paramsRef.current;
+    if (!ready) {
       if (!conexionesLoading && conexionWhatsappId != null) {
         requestSeqRef.current += 1;
         setPending((current) => ({
@@ -172,6 +200,10 @@ export function useMetricas(
         }));
       }
       return;
+    }
+    const firma = firmaConsultaMetricas(paramsConsulta);
+    if (nucleoEnCursoRef.current && nucleoEnCursoRef.current.firma === firma) {
+      return nucleoEnCursoRef.current.promise;
     }
     const requestSeq = ++requestSeqRef.current;
     const stillCurrent = () => requestSeq === requestSeqRef.current;
@@ -198,13 +230,14 @@ export function useMetricas(
       return next;
     });
 
-    await Promise.all(
+    const promise = Promise.all(
       jobs.map(async ([key, fetcher, applyData]) => {
         try {
-          const data = await fetcher(params);
+          const data = await fetcher(paramsConsulta);
           if (!stillCurrent()) return;
           applyData(data);
           setSectionError((current) => ({ ...current, [key]: null }));
+          if (key === "resumen") setConsultaAplicada(paramsConsulta);
         } catch (err) {
           if (!stillCurrent()) return;
           if (err instanceof MetricasApiError && (err.code === "NO_AUTH" || err.status === 401)) {
@@ -221,18 +254,34 @@ export function useMetricas(
           }
         }
       })
-    );
-  }, [filtersReady, conexionesLoading, conexionWhatsappId, hideFunnel, hideHeatmap, hideFlujos, params]);
+    ).finally(() => {
+      if (nucleoEnCursoRef.current && nucleoEnCursoRef.current.promise === promise) {
+        nucleoEnCursoRef.current = null;
+      }
+    });
+
+    nucleoEnCursoRef.current = { firma, promise };
+    return promise;
+  }, [conexionesLoading, conexionWhatsappId, hideFunnel, hideHeatmap, hideFlujos]);
 
   const loadLazy = useCallback(
-    async (section, { force = false } = {}) => {
-      if (!filtersReady || !usuarioId) return;
+    async (section, { force = false, usarSeleccion = false } = {}) => {
+      if (!filtersReadyRef.current || !usuarioId) return;
       if (section !== "series" && section !== "diagnostico") return;
-      const key = cacheKeyFor(section);
+      const paramsConsulta = usarSeleccion || !consultaAplicadaRef.current
+        ? paramsRef.current
+        : paramsDeAperturaSeccion({
+            seleccionados: paramsRef.current,
+            aplicados: consultaAplicadaRef.current,
+            pendientes: filtrosPendientesDeConsulta(
+              paramsRef.current,
+              consultaAplicadaRef.current
+            ),
+          });
+      const key = cacheKeyForParams(section, paramsConsulta);
       const capturedEpoch = metricasCacheEpoch(usuarioId, section);
       const gen = ++lazyGenRef.current[section];
-      const had =
-        appliedRef.current[section] === key && dataRef.current[section] != null;
+      const had = dataRef.current[section] != null;
 
       setPending((current) => ({ ...current, [section]: true }));
       if (!had) {
@@ -253,16 +302,14 @@ export function useMetricas(
       };
 
       try {
-        const data = await loadMetricasCached(key, () => LAZY_FETCHERS[section](params), {
+        const data = await loadMetricasCached(key, () => LAZY_FETCHERS[section](paramsConsulta), {
           force,
         });
         if (lazyGenRef.current[section] !== gen) return;
-        if (keyNowRef.current[section] !== key) return;
         if (!metricasResultIsCurrent(key, data, capturedEpoch)) return;
         apply(data);
       } catch (err) {
         if (lazyGenRef.current[section] !== gen) return;
-        if (keyNowRef.current[section] !== key) return;
         if (metricasCacheEpoch(usuarioId, section) !== capturedEpoch) return;
         if (err instanceof MetricasApiError && (err.code === "NO_AUTH" || err.status === 401)) {
           setAuthError(err.message);
@@ -289,11 +336,15 @@ export function useMetricas(
         }
       }
     },
-    [filtersReady, usuarioId, cacheKeyFor, params]
+    [usuarioId, cacheKeyForParams]
   );
 
   const loadLazyRef = useRef(loadLazy);
   loadLazyRef.current = loadLazy;
+  const loadCoreRef = useRef(loadCore);
+  loadCoreRef.current = loadCore;
+  const loadFlujosListaRef = useRef(loadFlujosLista);
+  loadFlujosListaRef.current = loadFlujosLista;
 
   const publishFresh = useCallback((section, key) => {
     if (!isMetricasCacheFresh(key)) return false;
@@ -314,12 +365,13 @@ export function useMetricas(
   }, []);
 
   useEffect(() => {
-    loadCore();
-  }, [loadCore]);
-
-  useEffect(() => {
-    loadFlujosLista();
-  }, [loadFlujosLista]);
+    if (!filtersReady || inicioRef.current) return undefined;
+    if (RECARGAR_METRICAS_POR_CAMBIO_DE_FILTROS) return undefined;
+    inicioRef.current = true;
+    loadCoreRef.current();
+    loadFlujosListaRef.current();
+    return undefined;
+  }, [filtersReady]);
 
   useEffect(() => {
     if (seriesOpen) return undefined;
@@ -345,7 +397,7 @@ export function useMetricas(
       if (seriesOpenRef.current) loadLazyRef.current("series", { force: false });
     }, METRICAS_SECTION_OPEN_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [seriesOpen, filtersReady, usuarioId, seriesKeyNow, publishFresh]);
+  }, [seriesOpen, filtersReady, usuarioId, publishFresh]);
 
   useEffect(() => {
     if (!diagnosticoOpen || !filtersReady || !usuarioId) return undefined;
@@ -355,55 +407,28 @@ export function useMetricas(
       if (diagnosticoOpenRef.current) loadLazyRef.current("diagnostico", { force: false });
     }, METRICAS_SECTION_OPEN_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [diagnosticoOpen, filtersReady, usuarioId, diagnosticoKeyNow, publishFresh]);
+  }, [diagnosticoOpen, filtersReady, usuarioId, publishFresh]);
 
-  const reloadResumenLive = useDebouncedCallback(loadCore, 600);
-  const refreshOpenLazy = useDebouncedCallback(() => {
-    if (seriesOpenRef.current) loadLazyRef.current("series", { force: false });
-    if (diagnosticoOpenRef.current) loadLazyRef.current("diagnostico", { force: false });
+  const reloadFlujosListaLive = useDebouncedCallback(() => {
+    loadFlujosListaRef.current();
   }, 600);
-
-  const onActividad = useCallback(() => {
-    invalidateMetricasSections(["series", "diagnostico"], usuarioIdRef.current);
-    reloadResumenLive();
-    refreshOpenLazy();
-  }, [reloadResumenLive, refreshOpenLazy]);
-
-  const onConversion = useCallback(() => {
-    invalidateMetricasSections(["series", "diagnostico"], usuarioIdRef.current);
-    reloadResumenLive();
-    refreshOpenLazy();
-  }, [reloadResumenLive, refreshOpenLazy]);
-
-  useSocketEvent(RT.NUEVO_MENSAJE, onActividad);
-  useSocketEvent(RT.CLIENTE_ACTUALIZADO, onActividad);
-  useSocketEvent(RT.CONVERSION_REGISTRADA, onConversion);
-  useSocketEvent(RT.METRICA_ACTUALIZADA, onConversion);
-
-  const reloadFlujosListaLive = useDebouncedCallback(loadFlujosLista, 600);
-  useSocketEvent(RT.FLUJO_GUARDADO, reloadFlujosListaLive);
+  useSocketEvent(RT.FLUJO_GUARDADO, reloadFlujosListaLive, !RECARGAR_METRICAS_POR_SOCKET);
 
   const reload = useCallback(() => {
-    loadCore();
-    loadFlujosLista();
-    if (seriesOpenRef.current) loadLazyRef.current("series", { force: true });
-    if (diagnosticoOpenRef.current) loadLazyRef.current("diagnostico", { force: true });
-  }, [loadCore, loadFlujosLista]);
+    loadCoreRef.current();
+    loadFlujosListaRef.current();
+    if (seriesOpenRef.current) {
+      loadLazyRef.current("series", { force: true, usarSeleccion: true });
+    }
+    if (diagnosticoOpenRef.current) {
+      loadLazyRef.current("diagnostico", { force: true, usarSeleccion: true });
+    }
+  }, []);
 
-  const cachedSeries = isMetricasCacheFresh(seriesKeyNow)
-    ? readMetricasCache(seriesKeyNow)?.data ?? null
-    : null;
-  const cachedDiagnostico = isMetricasCacheFresh(diagnosticoKeyNow)
-    ? readMetricasCache(diagnosticoKeyNow)?.data ?? null
-    : null;
-  const seriesVisible = seriesKey === seriesKeyNow && series != null ? series : cachedSeries;
-  const diagnosticoVisible =
-    diagnosticoKey === diagnosticoKeyNow && diagnostico != null
-      ? diagnostico
-      : cachedDiagnostico;
-  const seriesMismatch = seriesOpen && seriesKey !== seriesKeyNow && seriesVisible == null;
-  const diagnosticoMismatch =
-    diagnosticoOpen && diagnosticoKey !== diagnosticoKeyNow && diagnosticoVisible == null;
+  const seriesVisible = series;
+  const diagnosticoVisible = diagnostico;
+  const seriesMismatch = seriesOpen && series == null && pending.series;
+  const diagnosticoMismatch = diagnosticoOpen && diagnostico == null && pending.diagnostico;
 
   const updating =
     (pending.resumen && resumen != null) ||
@@ -428,11 +453,14 @@ export function useMetricas(
     },
     sectionError: {
       ...sectionError,
-      series: seriesKey === seriesKeyNow ? sectionError.series : null,
-      diagnostico: diagnosticoKey === diagnosticoKeyNow ? sectionError.diagnostico : null,
+      series: sectionError.series,
+      diagnostico: sectionError.diagnostico,
     },
     authError,
     updating,
     reload,
+    consultaAplicada,
+    filtrosPendientes,
+    paramsSeleccionados: params,
   };
 }

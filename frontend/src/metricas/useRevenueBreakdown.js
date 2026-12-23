@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MetricasApiError, fetchMetricasRevenueBreakdown } from "./api";
 import { buildRevenueBreakdownParams } from "./format";
-import { useSocketEvent } from "../hooks/useSocketEvent";
-import { useDebouncedCallback } from "../hooks/useDebouncedCallback";
 import { useSocket } from "../context/SocketProvider";
-import { RT } from "../realtime/events";
 import { apiConexionWhatsappParam } from "../utils/conexionesInbox";
+import {
+  filtrosPendientesDeConsulta,
+  paramsDeAperturaSeccion,
+} from "./cargaManual";
 import {
   METRICAS_SECTION_OPEN_DELAY_MS,
   buildMetricasCacheKey,
-  invalidateMetricasSections,
   isMetricasCacheFresh,
   loadMetricasCached,
   metricasCacheEpoch,
@@ -23,22 +23,20 @@ export function useRevenueBreakdown(
   conexionWhatsappId = null,
   conexionesLoading = false,
   customRange = null,
-  enabled = false
+  enabled = false,
+  consultaAplicada = null
 ) {
   const usuarioId = useSocket()?.usuarioId ?? null;
   const [data, setData] = useState(null);
-  const [dataKey, setDataKey] = useState(null);
   const [loading, setLoading] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState(null);
   const requestGenRef = useRef(0);
   const enabledRef = useRef(enabled);
-  const usuarioIdRef = useRef(usuarioId);
   const dataRef = useRef(null);
-  const dataKeyRef = useRef(null);
   const keyNowRef = useRef(null);
+  const abiertoRef = useRef(false);
   enabledRef.current = enabled;
-  usuarioIdRef.current = usuarioId;
 
   const params = useMemo(() => {
     const conn = apiConexionWhatsappParam(conexionWhatsappId);
@@ -55,6 +53,13 @@ export function useRevenueBreakdown(
     conexionWhatsappId != null &&
     !(params.periodo === "custom" && (!params.desde || !params.hasta));
 
+  const pendientes = filtrosPendientesDeConsulta(params, consultaAplicada);
+  const paramsApertura = paramsDeAperturaSeccion({
+    seleccionados: params,
+    aplicados: consultaAplicada,
+    pendientes,
+  });
+
   const cacheKey = useMemo(
     () =>
       buildMetricasCacheKey({
@@ -68,15 +73,38 @@ export function useRevenueBreakdown(
       }),
     [usuarioId, params]
   );
+  const cacheKeyApertura = useMemo(
+    () =>
+      buildMetricasCacheKey({
+        usuarioId,
+        periodo: paramsApertura.periodo,
+        desde: paramsApertura.desde || null,
+        hasta: paramsApertura.hasta || null,
+        flujoId: paramsApertura.flujo_id || null,
+        conexionWhatsappId: paramsApertura.conexion_whatsapp_id || null,
+        section: "revenue",
+      }),
+    [usuarioId, paramsApertura]
+  );
   keyNowRef.current = cacheKey;
 
+  const paramsRef = useRef(params);
+  const paramsAperturaRef = useRef(paramsApertura);
+  const cacheKeyRef = useRef(cacheKey);
+  const cacheKeyAperturaRef = useRef(cacheKeyApertura);
+  paramsRef.current = params;
+  paramsAperturaRef.current = paramsApertura;
+  cacheKeyRef.current = cacheKey;
+  cacheKeyAperturaRef.current = cacheKeyApertura;
+
   const load = useCallback(
-    async ({ force = false } = {}) => {
+    async ({ force = false, usarSeleccion = false } = {}) => {
       if (!filtersReady || !usuarioId || !enabledRef.current) return;
-      const key = cacheKey;
+      const key = usarSeleccion ? cacheKeyRef.current : cacheKeyAperturaRef.current;
+      const paramsConsulta = usarSeleccion ? paramsRef.current : paramsAperturaRef.current;
       const capturedEpoch = metricasCacheEpoch(usuarioId, "revenue");
       const gen = ++requestGenRef.current;
-      const had = dataKeyRef.current === key && dataRef.current != null;
+      const had = dataRef.current != null;
       if (had) setUpdating(true);
       else setLoading(true);
       if (!had) setError(null);
@@ -84,20 +112,16 @@ export function useRevenueBreakdown(
       try {
         const res = await loadMetricasCached(
           key,
-          () => fetchMetricasRevenueBreakdown(params),
+          () => fetchMetricasRevenueBreakdown(paramsConsulta),
           { force }
         );
         if (requestGenRef.current !== gen) return;
-        if (keyNowRef.current !== key) return;
         if (!metricasResultIsCurrent(key, res, capturedEpoch)) return;
         dataRef.current = res;
-        dataKeyRef.current = key;
         setData(res);
-        setDataKey(key);
         setError(null);
       } catch (err) {
         if (requestGenRef.current !== gen) return;
-        if (keyNowRef.current !== key) return;
         if (metricasCacheEpoch(usuarioId, "revenue") !== capturedEpoch) return;
         const msg =
           err instanceof MetricasApiError
@@ -106,9 +130,7 @@ export function useRevenueBreakdown(
         setError(msg);
         if (!had) {
           dataRef.current = null;
-          dataKeyRef.current = key;
           setData(null);
-          setDataKey(key);
         }
       } finally {
         if (requestGenRef.current === gen) {
@@ -117,7 +139,7 @@ export function useRevenueBreakdown(
         }
       }
     },
-    [filtersReady, usuarioId, cacheKey, params]
+    [filtersReady, usuarioId]
   );
 
   const loadRef = useRef(load);
@@ -125,60 +147,50 @@ export function useRevenueBreakdown(
 
   useEffect(() => {
     if (!enabled || !filtersReady || !usuarioId) {
-      if (!enabled) requestGenRef.current += 1;
+      if (!enabled) {
+        requestGenRef.current += 1;
+        abiertoRef.current = false;
+      }
       setLoading(false);
       setUpdating(false);
       return undefined;
     }
-    if (isMetricasCacheFresh(cacheKey)) {
-      const cached = readMetricasCache(cacheKey);
+    if (abiertoRef.current) return undefined;
+    abiertoRef.current = true;
+    const key = cacheKeyAperturaRef.current;
+    if (isMetricasCacheFresh(key)) {
+      const cached = readMetricasCache(key);
       if (cached?.data != null) {
         dataRef.current = cached.data;
-        dataKeyRef.current = cacheKey;
         setData(cached.data);
-        setDataKey(cacheKey);
         setError(null);
         setLoading(false);
         setUpdating(false);
         return undefined;
       }
     }
-    const hasVisible = dataKeyRef.current === cacheKey && dataRef.current != null;
+    const hasVisible = dataRef.current != null;
     if (hasVisible) setUpdating(true);
     else setLoading(true);
     const timer = setTimeout(() => {
-      if (enabledRef.current) loadRef.current({ force: false });
+      if (enabledRef.current) loadRef.current({ force: false, usarSeleccion: false });
     }, METRICAS_SECTION_OPEN_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [enabled, filtersReady, usuarioId, cacheKey]);
-
-  const reloadLive = useDebouncedCallback(() => {
-    if (!enabledRef.current) return;
-    loadRef.current({ force: false });
-  }, 600);
-
-  const onConversion = useCallback(() => {
-    invalidateMetricasSections(["revenue"], usuarioIdRef.current);
-    reloadLive();
-  }, [reloadLive]);
-
-  useSocketEvent(RT.METRICA_ACTUALIZADA, onConversion);
-  useSocketEvent(RT.CONVERSION_REGISTRADA, onConversion);
+  }, [enabled, filtersReady, usuarioId]);
 
   const reload = useCallback(() => {
     if (!enabledRef.current) return undefined;
-    return loadRef.current({ force: true });
+    return loadRef.current({ force: true, usarSeleccion: true });
   }, []);
 
-  const cached = isMetricasCacheFresh(cacheKey) ? readMetricasCache(cacheKey)?.data ?? null : null;
-  const visibleData = dataKey === cacheKey && data != null ? data : cached;
-  const visibleError = dataKey === cacheKey ? error : null;
+  const visibleData = data;
+  const visibleError = error;
 
   return {
     data: enabled ? visibleData : null,
     loading: Boolean(enabled && loading && visibleData == null),
     updating: Boolean(enabled && (updating || (loading && visibleData != null))),
-    error: enabled ? visibleError : null,
+    error: enabled ? visibleError : error,
     reload,
   };
 }

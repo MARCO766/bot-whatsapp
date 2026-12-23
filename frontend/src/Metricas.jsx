@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useMetricas } from "./metricas/useMetricas";
 import { metricasReloadNotice, metricasSectionView } from "./metricas/metricasSectionView";
+import { describirFiltrosMetricas } from "./metricas/cargaManual";
 import { useMetaAdsStatus } from "./metricas/useMetaAdsStatus";
 import { useMetaAdsInsights } from "./metricas/useMetaAdsInsights";
 import {
@@ -180,6 +181,7 @@ export default function Metricas() {
   const [diagnosticoOpen, setDiagnosticoOpen] = useState(false);
   const [tendenciaOpen, setTendenciaOpen] = useState(false);
   const premiumReloadRef = useRef(null);
+  const ventasAnunciosReloadRef = useRef(null);
   const [metaAdsModalOpen, setMetaAdsModalOpen] = useState(false);
   const [metaAdsCampaignId, setMetaAdsCampaignId] = useState(META_CAMPAIGN_TODAS);
   const {
@@ -202,6 +204,9 @@ export default function Metricas() {
     authError,
     updating,
     reload,
+    consultaAplicada,
+    filtrosPendientes,
+    paramsSeleccionados,
   } = useMetricas(
     periodo,
     flujoId,
@@ -418,18 +423,19 @@ export default function Metricas() {
 
   const insightTitulo = salud.score >= 60 ? "Embudo saludable" : "Optimiza el embudo";
 
-  const flujoNombre = flujosDeLinea.find((f) => f.id === flujoId)?.nombre;
-  const conexionActiva = conexionesInbox.find(
-    (c) => String(c.id) === String(conexionSeleccionadaId)
-  );
-  const lineaLabel = todasLasLineas
-    ? "Todas las líneas"
-    : conexionActiva
-      ? etiquetaTabConexion(conexionActiva)
-      : null;
-
-  const customRangeLabel =
-    periodo === "custom" && customRange ? formatCustomRangeDisplay(customRange) : "";
+  const contextoFiltros = {
+    etiquetaLinea: (id) => {
+      const conexion = conexionesInbox.find((c) => String(c.id) === String(id));
+      return conexion ? etiquetaTabConexion(conexion) : `Línea ${id}`;
+    },
+    nombreFlujo: (id) => flujosLista.find((f) => String(f.id) === String(id))?.nombre || `Flujo ${id}`,
+  };
+  const filtrosSeleccionadosTexto = describirFiltrosMetricas(paramsSeleccionados, contextoFiltros);
+  const filtrosAplicadosTexto = describirFiltrosMetricas(consultaAplicada, contextoFiltros);
+  const rangoAplicado =
+    consultaAplicada?.periodo === "custom" && consultaAplicada?.desde && consultaAplicada?.hasta
+      ? `${filtrosAplicadosTexto.split(" · ")[0]}`
+      : "";
 
   const showPeriodoToast = (message) => {
     setPeriodoToast(message);
@@ -470,8 +476,7 @@ export default function Metricas() {
           <h1>Métricas reales de tu embudo WhatsApp</h1>
           <p>
             Leads, conversaciones, ventas e ingresos desde Supabase. Sin datos inventados.
-            {lineaLabel ? ` Vista: ${lineaLabel}.` : ""}
-            {flujoNombre ? ` Filtrando: ${flujoNombre}.` : ""}
+            {consultaAplicada ? ` Última consulta: ${filtrosAplicadosTexto}.` : ""}
           </p>
         </div>
       </section>
@@ -505,9 +510,14 @@ export default function Metricas() {
             onCustomApply={handleCustomApply}
             onValidationError={showPeriodoToast}
           />
-          {customRangeLabel ? (
+          {rangoAplicado ? (
             <p className="metricasCustomRangeHint">
-              <span aria-hidden="true">📅</span> Mostrando: {customRangeLabel}
+              <span aria-hidden="true">📅</span> Datos del rango: {rangoAplicado}
+            </p>
+          ) : null}
+          {periodo === "custom" && customRange && filtrosPendientes ? (
+            <p className="metricasCustomRangeHint">
+              Rango seleccionado: {formatCustomRangeDisplay(customRange)}
             </p>
           ) : null}
         </div>
@@ -519,6 +529,10 @@ export default function Metricas() {
             onClick={() => {
               reload();
               premiumReloadRef.current?.();
+              if (ventasAnunciosOpen) ventasAnunciosReloadRef.current?.();
+              reloadMetaAds();
+              reloadMetaAdsInsights();
+              reloadMetaAdsCampaigns();
             }}
             disabled={anyPending}
           >
@@ -527,12 +541,25 @@ export default function Metricas() {
           <div className="liveBadge">
             <span className="liveDot" />
             <div>
-              <strong>LIVE</strong>
-              <small>{updating ? "Actualizando…" : "Datos Supabase"}</small>
+              <strong>MANUAL</strong>
+              <small>{updating ? "Actualizando…" : "Pulsa Actualizar"}</small>
             </div>
           </div>
         </div>
       </section>
+
+      {consultaAplicada ? (
+        <div className="metricasFiltrosIdentidad" role="status">
+          <p>Filtros seleccionados: {filtrosSeleccionadosTexto}</p>
+          <p>Última consulta exitosa: {filtrosAplicadosTexto}</p>
+          {filtrosPendientes ? (
+            <p className="metricasFiltrosPendientes">
+              Los datos visibles pertenecen a la última consulta. Pulsa Actualizar para aplicar los
+              filtros seleccionados.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       <ReloadNotice message={resumenNotice} />
 
@@ -587,11 +614,20 @@ export default function Metricas() {
         open={premiumOpen}
         onToggle={() => setPremiumOpen((value) => !value)}
         reloadRef={premiumReloadRef}
+        consultaAplicada={consultaAplicada}
       />
 
       <VentasPorAnunciosSection
         open={ventasAnunciosOpen}
         onToggle={() => setVentasAnunciosOpen((value) => !value)}
+        periodo={periodo}
+        customRange={customRange}
+        flujoId={flujoId}
+        conexionSeleccionadaId={conexionSeleccionadaId}
+        conexionesLoading={conexionesLoading}
+        consultaAplicada={consultaAplicada}
+        filtrosPendientes={filtrosPendientes}
+        reloadRef={ventasAnunciosReloadRef}
       />
 
       {periodoToast ? <div className="metricasPeriodoToast">{periodoToast}</div> : null}
@@ -917,6 +953,24 @@ const styles = `
   text-align: right;
 }
 .metricasCustomRangeHint span { margin-right: 4px; }
+.metricasFiltrosIdentidad {
+  margin: 0 0 12px;
+  color: #cbd5e1;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.metricasFiltrosIdentidad p { margin: 0 0 4px; }
+.metricasFiltrosPendientes {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(251,191,36,.28);
+  background: rgba(251,191,36,.08);
+  color: #fde68a;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+}
 .metricasPeriodoToast {
   position: fixed;
   bottom: 24px;

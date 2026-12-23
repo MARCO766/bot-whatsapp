@@ -36,6 +36,7 @@ const flujosApiRoutes = require("./routes/flujosApi");
 const flujosCarpetasApiRoutes = require("./routes/flujosCarpetasApi");
 const inboxApiRoutes = require("./routes/inboxApi");
 const metricasApiRoutes = require("./routes/metricasApi");
+const ventasAnunciosApiRoutes = require("./routes/ventasAnunciosApi");
 const metaAdsApiRoutes = require("./routes/metaAdsApi");
 const activadoresApiRoutes = require("./routes/activadoresApi");
 const panelApiRoutes = require("./routes/panelApi");
@@ -158,6 +159,7 @@ async function startServer() {
   app.use(flujosCarpetasApiRoutes);
   app.use(inboxApiRoutes);
   app.use(metricasApiRoutes);
+  app.use(ventasAnunciosApiRoutes);
   app.use(metaAdsApiRoutes);
   app.use(activadoresApiRoutes);
   app.use(panelApiRoutes);

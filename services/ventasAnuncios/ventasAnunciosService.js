@@ -1,0 +1,128 @@
+/**
+ * Orquesta la Fase 1 de Ventas por anuncios.
+ * usuario_id sale siempre de la sesión.
+ */
+
+const { resolveDateRange } = require("../dateRangeService");
+const { leerInforme } = require("./repositorio");
+const { computeVentasPorAnuncios, normalizarConexion } = require("./resumen");
+
+const AVISO_ORIGEN =
+  "MacBot no conserva actualmente si el origen es un anuncio o una publicación.";
+
+/**
+ * Ventana estable de los periodos dinámicos (hoy, ayer, 7d, 30d, 90d).
+ * No usa el milisegundo de cada petición.
+ * Si el fin del rango es posterior al instante de consulta, hasta pasa a ser
+ * el inicio UTC de la ventana de 60 segundos en curso. Todas las peticiones
+ * de esa ventana consultan exactamente ese mismo hasta.
+ * Los rangos personalizados conservan la precisión recibida y no entran en esta ventana.
+ */
+const VENTANA_INFORME_MS = 60 * 1000;
+
+function inicioVentanaMs(now) {
+  return Math.floor(now.getTime() / VENTANA_INFORME_MS) * VENTANA_INFORME_MS;
+}
+
+function esRangoPersonalizado(query = {}) {
+  const periodo = String(query.periodo || "").trim().toLowerCase();
+  return Boolean(query.desde) || periodo === "custom";
+}
+
+function httpError(message, status, code) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  return err;
+}
+
+function isoValido(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw httpError("El rango de fechas no es válido", 400, "VENTAS_ANUNCIOS_FECHA");
+  }
+  return date;
+}
+
+function resolverRango(query, now) {
+  let rango;
+  try {
+    rango = resolveDateRange(
+      {
+        periodo: query.periodo,
+        desde: query.desde,
+        hasta: query.hasta,
+      },
+      { now }
+    );
+  } catch (_error) {
+    throw httpError("El rango de fechas no es válido", 400, "VENTAS_ANUNCIOS_FECHA");
+  }
+  const desde = isoValido(rango.desde);
+  const hastaResuelto = isoValido(rango.hasta);
+  let hasta = hastaResuelto;
+  if (!esRangoPersonalizado(query) && hastaResuelto.getTime() > now.getTime()) {
+    hasta = new Date(inicioVentanaMs(now));
+  }
+  if (desde.getTime() > hasta.getTime()) {
+    throw httpError("El rango de fechas no es válido", 400, "VENTAS_ANUNCIOS_FECHA");
+  }
+  return {
+    desde: desde.toISOString(),
+    hasta: hasta.toISOString(),
+    periodo: rango.periodo,
+  };
+}
+
+async function computeVentasAnuncios(usuarioId, query = {}, deps = {}) {
+  const uid = String(usuarioId || "").trim();
+  if (!uid) {
+    throw httpError("No autenticado", 401, "VENTAS_ANUNCIOS_AUTH");
+  }
+  const now = deps.now instanceof Date ? deps.now : new Date();
+  const rango = resolverRango(query, now);
+  const conexionWhatsappId = normalizarConexion(
+    query.conexion_whatsapp_id || query.conexionWhatsappId || null
+  );
+  const flujoId = String(query.flujo_id || query.flujoId || "").trim();
+
+  const lectura = await leerInforme(
+    {
+      usuarioId: uid,
+      periodo: rango.periodo,
+      desde: rango.desde,
+      hasta: rango.hasta,
+      conexionWhatsappId,
+    },
+    deps
+  );
+
+  const resumen = computeVentasPorAnuncios({
+    leads: lectura.leads,
+    ventas: lectura.ventas,
+    conexionWhatsappId,
+  });
+
+  return {
+    ok: true,
+    leidoEn: now.toISOString(),
+    rango,
+    flujoIgnorado: Boolean(flujoId),
+    avisoOrigen: AVISO_ORIGEN,
+    kpis: {
+      leadsUnicos: resumen.leadsUnicos,
+      ventas: resumen.ventas,
+      ingresosPorMoneda: resumen.ingresosPorMoneda,
+    },
+    origenes: resumen.origenes,
+    origenesTotal: resumen.origenesTotal,
+    origenesOmitidos: resumen.origenesOmitidos,
+    sinLinea: resumen.sinLinea,
+  };
+}
+
+module.exports = {
+  AVISO_ORIGEN,
+  VENTANA_INFORME_MS,
+  computeVentasAnuncios,
+};
