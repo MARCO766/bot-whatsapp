@@ -4,6 +4,7 @@ import {
   defaultCustomRangeDraft,
   validateCustomRange,
 } from "./format";
+import { CALENDARIO_METRICAS_DEBOUNCE_MS } from "./cargaManual";
 
 export default function MetricasPeriodoSelector({
   value = "7d",
@@ -16,24 +17,84 @@ export default function MetricasPeriodoSelector({
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [draft, setDraft] = useState(() => defaultCustomRangeDraft(customRange));
   const wrapRef = useRef(null);
+  const applyTimerRef = useRef(null);
+  const draftRef = useRef(draft);
+  const seleccionModificadaRef = useRef(false);
+  const ultimaAplicadaRef = useRef("");
+  draftRef.current = draft;
+
+  const cancelarAplicacionPendiente = () => {
+    if (applyTimerRef.current) {
+      clearTimeout(applyTimerRef.current);
+      applyTimerRef.current = null;
+    }
+  };
+
+  const aplicarRangoCompleto = (range) => {
+    if (!range?.desde || !range?.hasta) return false;
+    const result = validateCustomRange(range.desde, range.hasta);
+    if (!result.ok) {
+      onValidationError?.(result.error);
+      return false;
+    }
+    const firma = `${range.desde}|${range.hasta}`;
+    if (ultimaAplicadaRef.current === firma && value === "custom") {
+      setPopoverOpen(false);
+      return true;
+    }
+    ultimaAplicadaRef.current = firma;
+    seleccionModificadaRef.current = false;
+    onCustomApply?.({ desde: range.desde, hasta: range.hasta });
+    setPopoverOpen(false);
+    return true;
+  };
+
+  const programarAplicacion = (range) => {
+    cancelarAplicacionPendiente();
+    if (!range?.desde || !range?.hasta) return;
+    applyTimerRef.current = setTimeout(() => {
+      applyTimerRef.current = null;
+      aplicarRangoCompleto(draftRef.current);
+    }, CALENDARIO_METRICAS_DEBOUNCE_MS);
+  };
 
   useEffect(() => {
     if (popoverOpen) {
+      seleccionModificadaRef.current = false;
       setDraft(defaultCustomRangeDraft(customRange));
     }
   }, [popoverOpen, customRange]);
 
+  useEffect(() => () => cancelarAplicacionPendiente(), []);
+
   useEffect(() => {
-    if (!popoverOpen) return undefined;
+    if (!popoverOpen) {
+      cancelarAplicacionPendiente();
+      return undefined;
+    }
 
     const onDocClick = (e) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        cancelarAplicacionPendiente();
+        if (
+          seleccionModificadaRef.current &&
+          draftRef.current.desde &&
+          draftRef.current.hasta
+        ) {
+          aplicarRangoCompleto(draftRef.current);
+          return;
+        }
+        seleccionModificadaRef.current = false;
         setPopoverOpen(false);
       }
     };
 
     const onKey = (e) => {
-      if (e.key === "Escape") setPopoverOpen(false);
+      if (e.key === "Escape") {
+        cancelarAplicacionPendiente();
+        seleccionModificadaRef.current = false;
+        setPopoverOpen(false);
+      }
     };
 
     document.addEventListener("mousedown", onDocClick);
@@ -50,17 +111,22 @@ export default function MetricasPeriodoSelector({
   };
 
   const handleApply = () => {
-    const result = validateCustomRange(draft.desde, draft.hasta);
-    if (!result.ok) {
-      onValidationError?.(result.error);
-      return;
-    }
-    onCustomApply?.({ desde: draft.desde, hasta: draft.hasta });
-    setPopoverOpen(false);
+    cancelarAplicacionPendiente();
+    aplicarRangoCompleto(draft);
   };
 
   const handleCancel = () => {
+    cancelarAplicacionPendiente();
+    seleccionModificadaRef.current = false;
     setPopoverOpen(false);
+  };
+
+  const handleFecha = (campo, valor) => {
+    const next = { ...draftRef.current, [campo]: valor };
+    draftRef.current = next;
+    seleccionModificadaRef.current = true;
+    setDraft(next);
+    programarAplicacion(next);
   };
 
   return (
@@ -103,7 +169,7 @@ export default function MetricasPeriodoSelector({
             <input
               type="date"
               value={draft.desde}
-              onChange={(e) => setDraft((d) => ({ ...d, desde: e.target.value }))}
+              onChange={(e) => handleFecha("desde", e.target.value)}
               disabled={disabled}
             />
           </label>
@@ -112,7 +178,7 @@ export default function MetricasPeriodoSelector({
             <input
               type="date"
               value={draft.hasta}
-              onChange={(e) => setDraft((d) => ({ ...d, hasta: e.target.value }))}
+              onChange={(e) => handleFecha("hasta", e.target.value)}
               disabled={disabled}
             />
           </label>

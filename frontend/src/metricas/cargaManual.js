@@ -1,12 +1,28 @@
 /**
- * Política de actualización manual de Métricas y Ventas por Anuncios.
- * Los filtros seleccionados no disparan consultas. Socket.IO no recarga.
- * La caché visual no decide si una lectura nueva puede omitirse.
+ * Política de actualización de Métricas y Ventas por Anuncios.
+ * Periodo y fechas consultan al cambiar, con la última línea y el último flujo aplicados.
+ * Línea y flujo esperan Actualizar.
+ * Socket.IO no recarga. La caché visual no decide si una lectura nueva puede omitirse.
  */
 
 export const RECARGAR_METRICAS_POR_SOCKET = false;
 export const RECARGAR_METRICAS_POR_CAMBIO_DE_FILTROS = false;
+export const RECARGAR_METRICAS_POR_CAMBIO_DE_PERIODO = true;
+export const RECARGAR_METRICAS_POR_CAMBIO_DE_LINEA_O_FLUJO = false;
 export const CACHE_VISUAL_VENTAS_ANUNCIOS_DECIDE_LECTURA = false;
+export const CALENDARIO_METRICAS_DEBOUNCE_MS = 280;
+
+export function firmaTemporalConsulta(params = {}) {
+  return JSON.stringify({
+    periodo: params.periodo == null ? "" : String(params.periodo),
+    desde: params.desde || null,
+    hasta: params.hasta || null,
+  });
+}
+
+export function cambioDePeriodoOFechas(anterior, siguiente) {
+  return firmaTemporalConsulta(anterior) !== firmaTemporalConsulta(siguiente);
+}
 
 export function firmaConsultaMetricas(params = {}) {
   const flujo = params.flujo_id ?? params.flujoId ?? null;
@@ -30,12 +46,49 @@ export function paramsDeAperturaSeccion({ seleccionados, aplicados, pendientes }
   return seleccionados;
 }
 
+export function copiarParamsConsulta(params) {
+  if (!params || typeof params !== "object") return null;
+  return { ...params };
+}
+
+/** Periodo y fechas nuevos, con la línea y el flujo de la última consulta válida. */
+export function paramsPeriodoConFiltrosAplicados(seleccionados, aplicados, consultaInicial = null) {
+  if (!seleccionados) return aplicados || consultaInicial || {};
+  const base = aplicados || consultaInicial;
+  const next = {
+    periodo: seleccionados.periodo,
+  };
+  if (seleccionados.periodo === "custom") {
+    if (seleccionados.desde) next.desde = seleccionados.desde;
+    if (seleccionados.hasta) next.hasta = seleccionados.hasta;
+  }
+  if (!base) return next;
+  const flujo = base.flujo_id ?? base.flujoId ?? null;
+  if (flujo != null && String(flujo).trim() !== "") {
+    next.flujo_id = flujo;
+  }
+  const conexion = base.conexion_whatsapp_id ?? base.conexionWhatsappId ?? null;
+  if (conexion != null && String(conexion).trim() !== "") {
+    next.conexion_whatsapp_id = conexion;
+  }
+  return next;
+}
+
 function fechaCorta(iso) {
   const date = iso ? new Date(iso) : null;
   if (!date || Number.isNaN(date.getTime())) return "";
-  const day = String(date.getDate()).padStart(2, "0");
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  return `${day}/${month}/${date.getFullYear()}`;
+  const partes = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "America/La_Paz",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(date);
+  const mapa = {};
+  for (const parte of partes) {
+    if (parte.type !== "literal") mapa[parte.type] = parte.value;
+  }
+  if (!mapa.day || !mapa.month || !mapa.year) return "";
+  return `${mapa.day}/${mapa.month}/${mapa.year}`;
 }
 
 export function describirFiltrosMetricas(params, contexto = {}) {
@@ -65,7 +118,12 @@ export function describirFiltrosMetricas(params, contexto = {}) {
 
 export function decidirConsultaVentasAnuncios({ abierto, motivo }) {
   if (!abierto) return { consultar: false, forzar: false };
-  if (motivo === "abrir" || motivo === "actualizar" || motivo === "reintentar") {
+  if (
+    motivo === "abrir" ||
+    motivo === "actualizar" ||
+    motivo === "reintentar" ||
+    motivo === "periodo"
+  ) {
     return { consultar: true, forzar: true };
   }
   return { consultar: false, forzar: false };
@@ -77,6 +135,7 @@ export function crearSesionActualizacionManual({
 } = {}) {
   let seleccionados = { periodo: "hoy" };
   let aplicados = null;
+  let consultaInicial = null;
   let datosNucleo = null;
   let datosVentas = null;
   let leidoEnVentas = null;
@@ -94,6 +153,7 @@ export function crearSesionActualizacionManual({
   const snapshot = () => ({
     seleccionados,
     aplicados,
+    consultaInicial,
     datosNucleo,
     datosVentas,
     leidoEnVentas,
@@ -166,15 +226,36 @@ export function crearSesionActualizacionManual({
 
   return {
     snapshot,
-    seleccionarFiltros(next) {
+    async seleccionarFiltros(next) {
+      const anterior = seleccionados;
       seleccionados = next;
+      if (inicioHecho && cambioDePeriodoOFechas(anterior, next)) {
+        const paramsPeriodo = paramsPeriodoConFiltrosAplicados(
+          seleccionados,
+          aplicados,
+          consultaInicial
+        );
+        try {
+          await correrNucleo(paramsPeriodo);
+        } catch {
+          /* conservar estado previo */
+        }
+        if (ventasAbiertas) {
+          try {
+            await correrVentas(paramsPeriodo);
+          } catch {
+            /* conservar datos anteriores */
+          }
+        }
+      }
       return snapshot();
     },
     async abrirMetricas() {
       if (inicioHecho) return snapshot();
       inicioHecho = true;
+      consultaInicial = copiarParamsConsulta(seleccionados);
       try {
-        await correrNucleo(seleccionados);
+        await correrNucleo(consultaInicial);
       } catch {
         /* conservar estado previo */
       }

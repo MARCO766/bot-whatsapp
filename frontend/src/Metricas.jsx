@@ -10,6 +10,7 @@ import {
   formatPct,
   formatTendencia,
   formatCustomRangeDisplay,
+  buildRevenueBreakdownParams,
 } from "./metricas/format";
 import FlujoCampanaSelect from "./metricas/FlujoCampanaSelect";
 import MetricasPeriodoSelector from "./metricas/MetricasPeriodoSelector";
@@ -174,6 +175,10 @@ function HeatmapGrid({ heatmap }) {
 export default function Metricas() {
   const [periodo, setPeriodo] = useState("hoy");
   const [customRange, setCustomRange] = useState(null);
+  const [periodoManual, setPeriodoManual] = useState("hoy");
+  const [customRangeManual, setCustomRangeManual] = useState(null);
+  const recargaManualPendienteRef = useRef(false);
+  const [recargaManualTick, setRecargaManualTick] = useState(0);
   const [periodoToast, setPeriodoToast] = useState("");
   const [flujoId, setFlujoId] = useState("");
   const [premiumOpen, setPremiumOpen] = useState(false);
@@ -205,6 +210,7 @@ export default function Metricas() {
     updating,
     reload,
     consultaAplicada,
+    consultaInicial,
     filtrosPendientes,
     paramsSeleccionados,
   } = useMetricas(
@@ -276,7 +282,7 @@ export default function Metricas() {
     refresh: refreshMetaAdsInsights,
     reload: reloadMetaAdsInsights,
   } = useMetaAdsInsights(
-    periodo,
+    periodoManual,
     conexionSeleccionadaId,
     adsConectado,
     conexionesLoading,
@@ -451,6 +457,35 @@ export default function Metricas() {
     setPeriodo(next);
   };
 
+  const consultaAplicadaPremium = useMemo(() => {
+    if (!consultaAplicada) return null;
+    return buildRevenueBreakdownParams(
+      periodoManual,
+      consultaAplicada.flujo_id || undefined,
+      consultaAplicada.conexion_whatsapp_id || undefined,
+      customRangeManual
+    );
+  }, [consultaAplicada, periodoManual, customRangeManual]);
+
+  const handleActualizar = () => {
+    reload();
+    if (ventasAnunciosOpen) ventasAnunciosReloadRef.current?.();
+    setPeriodoManual(periodo);
+    setCustomRangeManual(customRange ? { ...customRange } : null);
+    recargaManualPendienteRef.current = true;
+    setRecargaManualTick((n) => n + 1);
+  };
+
+  useEffect(() => {
+    if (!recargaManualPendienteRef.current) return undefined;
+    recargaManualPendienteRef.current = false;
+    premiumReloadRef.current?.();
+    reloadMetaAds();
+    reloadMetaAdsInsights();
+    reloadMetaAdsCampaigns();
+    return undefined;
+  }, [recargaManualTick]);
+
   if (authError) {
     return (
       <div className="metricasMeta">
@@ -526,14 +561,7 @@ export default function Metricas() {
           <button
             type="button"
             className="refreshBtn"
-            onClick={() => {
-              reload();
-              premiumReloadRef.current?.();
-              if (ventasAnunciosOpen) ventasAnunciosReloadRef.current?.();
-              reloadMetaAds();
-              reloadMetaAdsInsights();
-              reloadMetaAdsCampaigns();
-            }}
+            onClick={handleActualizar}
             disabled={anyPending}
           >
             {anyPending ? (updating ? "Actualizando…" : "Cargando…") : "Actualizar"}
@@ -541,8 +569,8 @@ export default function Metricas() {
           <div className="liveBadge">
             <span className="liveDot" />
             <div>
-              <strong>MANUAL</strong>
-              <small>{updating ? "Actualizando…" : "Pulsa Actualizar"}</small>
+              <strong>PERIODO</strong>
+              <small>{updating ? "Actualizando…" : "Línea y flujo: Actualizar"}</small>
             </div>
           </div>
         </div>
@@ -554,8 +582,9 @@ export default function Metricas() {
           <p>Última consulta exitosa: {filtrosAplicadosTexto}</p>
           {filtrosPendientes ? (
             <p className="metricasFiltrosPendientes">
-              Los datos visibles pertenecen a la última consulta. Pulsa Actualizar para aplicar los
-              filtros seleccionados.
+              {updating
+                ? "Actualizando la consulta seleccionada…"
+                : "Los datos visibles pertenecen a la última consulta. Pulsa Actualizar para aplicar los filtros seleccionados."}
             </p>
           ) : null}
         </div>
@@ -606,15 +635,15 @@ export default function Metricas() {
       </section>
 
       <RevenuePremiumSection
-        periodo={periodo}
-        customRange={customRange}
+        periodo={periodoManual}
+        customRange={customRangeManual}
         flujoId={flujoId}
         conexionSeleccionadaId={conexionSeleccionadaId}
         conexionesLoading={conexionesLoading}
         open={premiumOpen}
         onToggle={() => setPremiumOpen((value) => !value)}
         reloadRef={premiumReloadRef}
-        consultaAplicada={consultaAplicada}
+        consultaAplicada={consultaAplicadaPremium}
       />
 
       <VentasPorAnunciosSection
@@ -626,6 +655,7 @@ export default function Metricas() {
         conexionSeleccionadaId={conexionSeleccionadaId}
         conexionesLoading={conexionesLoading}
         consultaAplicada={consultaAplicada}
+        consultaInicial={consultaInicial}
         filtrosPendientes={filtrosPendientes}
         reloadRef={ventasAnunciosReloadRef}
       />

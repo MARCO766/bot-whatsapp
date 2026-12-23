@@ -163,6 +163,7 @@ export function instalarDomMinimo() {
 
   const documento = {
     nodeType: 9,
+    oninput() {},
     createElement(tag) {
       const el = new Elemento(tag);
       el.ownerDocument = documento;
@@ -193,8 +194,18 @@ export function instalarDomMinimo() {
       });
       return found;
     },
-    addEventListener() {},
-    removeEventListener() {},
+    listeners: {},
+    addEventListener(type, handler) {
+      (this.listeners[type] ||= []).push(handler);
+    },
+    removeEventListener(type, handler) {
+      this.listeners[type] = (this.listeners[type] || []).filter((item) => item !== handler);
+    },
+    dispatchEvent(event) {
+      event.target ||= this;
+      for (const handler of this.listeners?.[event.type] || []) handler(event);
+      return !event.defaultPrevented;
+    },
     documentElement: null,
     body: null,
     activeElement: null,

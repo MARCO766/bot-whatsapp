@@ -9,6 +9,7 @@ export default function VentasPorAnunciosSection({
   conexionSeleccionadaId = null,
   conexionesLoading = false,
   consultaAplicada = null,
+  consultaInicial = null,
   filtrosPendientes = false,
   reloadRef,
 }) {
@@ -45,6 +46,7 @@ export default function VentasPorAnunciosSection({
           conexionSeleccionadaId={conexionSeleccionadaId}
           conexionesLoading={conexionesLoading}
           consultaAplicada={consultaAplicada}
+          consultaInicial={consultaInicial}
           filtrosPendientes={filtrosPendientes}
           reloadRef={reloadRef}
         />

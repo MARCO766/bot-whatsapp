@@ -52,6 +52,8 @@ const PERIODO_ALIASES = {
   "30 días": "30d",
 };
 
+export const METRICAS_TIMEZONE = "America/La_Paz";
+
 export function periodoToApi(label) {
   const key = String(label ?? "").trim();
   if (PERIODO_ALIASES[key]) return PERIODO_ALIASES[key];
@@ -71,9 +73,8 @@ export function periodoToMetaAdsApi(periodo) {
 export const METRICAS_PERIODOS = [
   { id: "hoy", label: "Hoy" },
   { id: "ayer", label: "Ayer" },
-  { id: "7d", label: "7d" },
-  { id: "30d", label: "30d" },
-  { id: "90d", label: "90d" },
+  { id: "7d", label: "7 días" },
+  { id: "30d", label: "30 días" },
   { id: "custom", label: "📅" },
 ];
 
@@ -85,33 +86,103 @@ export function periodoLabel(periodo) {
 
 export const CUSTOM_RANGE_MAX_DAYS = 365;
 
-/** YYYY-MM-DD → ISO inicio del día (hora local). */
+function partesEnZona(date, timeZone = METRICAS_TIMEZONE) {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const map = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== "literal") map[part.type] = part.value;
+  }
+  return {
+    year: Number(map.year),
+    month: Number(map.month),
+    day: Number(map.day),
+    hour: Number(map.hour),
+    minute: Number(map.minute),
+    second: Number(map.second),
+  };
+}
+
+function relojZonalAUtc(year, month, day, hour, minute, second, ms, timeZone = METRICAS_TIMEZONE) {
+  let utcGuess = Date.UTC(year, month - 1, day, hour, minute, second);
+  for (let i = 0; i < 5; i += 1) {
+    const parts = partesEnZona(new Date(utcGuess), timeZone);
+    const desired = Date.UTC(year, month - 1, day, hour, minute, second);
+    const actual = Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second
+    );
+    const diff = desired - actual;
+    utcGuess += diff;
+    if (diff === 0) break;
+  }
+  return new Date(utcGuess + ms);
+}
+
+function desplazarFechaCalendario(yyyyMmDd, deltaDays) {
+  const [year, month, day] = String(yyyyMmDd).split("-").map(Number);
+  const anchor = new Date(Date.UTC(year, month - 1, day));
+  anchor.setUTCDate(anchor.getUTCDate() + deltaDays);
+  const y = anchor.getUTCFullYear();
+  const m = String(anchor.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(anchor.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/** Fecha civil YYYY-MM-DD en America/La_Paz. */
+export function fechaCalendarioEnZona(date = new Date(), timeZone = METRICAS_TIMEZONE) {
+  const parts = partesEnZona(date, timeZone);
+  const month = String(parts.month).padStart(2, "0");
+  const day = String(parts.day).padStart(2, "0");
+  return `${parts.year}-${month}-${day}`;
+}
+
+/** YYYY-MM-DD → ISO inicio del día (hora local del navegador). Conservado para Ingresos Premium. */
 export function dateInputToDesdeIso(yyyyMmDd) {
   const [y, m, d] = String(yyyyMmDd).split("-").map(Number);
   return new Date(y, m - 1, d, 0, 0, 0, 0).toISOString();
 }
 
-/** YYYY-MM-DD → ISO fin del día 23:59:59.999 (hora local). */
+/** YYYY-MM-DD → ISO fin del día 23:59:59.999 (hora local del navegador). Conservado para Ingresos Premium. */
 export function dateInputToHastaIso(yyyyMmDd) {
   const [y, m, d] = String(yyyyMmDd).split("-").map(Number);
   return new Date(y, m - 1, d, 23, 59, 59, 999).toISOString();
 }
 
+/** YYYY-MM-DD → ISO inicio del día en America/La_Paz. Solo Métricas. */
+export function dateInputToDesdeIsoMetricas(yyyyMmDd) {
+  const [y, m, d] = String(yyyyMmDd).split("-").map(Number);
+  return relojZonalAUtc(y, m, d, 0, 0, 0, 0).toISOString();
+}
+
+/** YYYY-MM-DD → ISO fin del día 23:59:59.999 en America/La_Paz. Solo Métricas. */
+export function dateInputToHastaIsoMetricas(yyyyMmDd) {
+  const [y, m, d] = String(yyyyMmDd).split("-").map(Number);
+  return relojZonalAUtc(y, m, d, 23, 59, 59, 999).toISOString();
+}
+
 export function toDateInputValue(date = new Date()) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return fechaCalendarioEnZona(date);
 }
 
 export function defaultCustomRangeDraft(customRange = null) {
   if (customRange?.desde && customRange?.hasta) {
     return { desde: customRange.desde, hasta: customRange.hasta };
   }
-  const hasta = new Date();
-  const desde = new Date();
-  desde.setDate(desde.getDate() - 6);
-  return { desde: toDateInputValue(desde), hasta: toDateInputValue(hasta) };
+  const hasta = fechaCalendarioEnZona(new Date());
+  return { desde: desplazarFechaCalendario(hasta, -6), hasta };
 }
 
 export function validateCustomRange(desde, hasta) {
@@ -180,8 +251,8 @@ export function buildMetricasParams(
 
   if (periodoApi === "custom") {
     if (customRange?.desde && customRange?.hasta) {
-      params.desde = dateInputToDesdeIso(customRange.desde);
-      params.hasta = dateInputToHastaIso(customRange.hasta);
+      params.desde = dateInputToDesdeIsoMetricas(customRange.desde);
+      params.hasta = dateInputToHastaIsoMetricas(customRange.hasta);
     }
   }
 
@@ -193,14 +264,29 @@ export function buildMetricasParams(
   return params;
 }
 
-/** @deprecated Usar buildMetricasParams — alias para revenue-breakdown. */
+/** Params de Ingresos Premium: fechas custom en hora local del navegador. */
 export function buildRevenueBreakdownParams(
   periodo,
   flujoId,
   conexionWhatsappId,
   customRange = null
 ) {
-  return buildMetricasParams(periodo, flujoId, conexionWhatsappId, customRange);
+  const periodoApi = periodoToApi(periodo);
+  const params = { periodo: periodoApi };
+
+  if (periodoApi === "custom") {
+    if (customRange?.desde && customRange?.hasta) {
+      params.desde = dateInputToDesdeIso(customRange.desde);
+      params.hasta = dateInputToHastaIso(customRange.hasta);
+    }
+  }
+
+  if (flujoId) params.flujo_id = flujoId;
+  if (conexionWhatsappId != null && conexionWhatsappId !== "") {
+    params.conexion_whatsapp_id = conexionWhatsappId;
+  }
+
+  return params;
 }
 
 export const REVENUE_TIPOS = ["venta", "upsell", "downsell", "recuperacion"];

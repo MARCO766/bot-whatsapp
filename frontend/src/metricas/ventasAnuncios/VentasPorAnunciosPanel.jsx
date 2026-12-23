@@ -12,9 +12,12 @@ import {
 } from "../metricasQueryCache";
 import {
   CACHE_VISUAL_VENTAS_ANUNCIOS_DECIDE_LECTURA,
+  RECARGAR_METRICAS_POR_CAMBIO_DE_PERIODO,
   decidirConsultaVentasAnuncios,
   filtrosPendientesDeConsulta,
+  firmaTemporalConsulta,
   paramsDeAperturaSeccion,
+  paramsPeriodoConFiltrosAplicados,
 } from "../cargaManual";
 import { VentasAnunciosApiError, fetchVentasPorAnuncios } from "./api";
 import {
@@ -60,6 +63,7 @@ export default function VentasPorAnunciosPanel({
   conexionSeleccionadaId = null,
   conexionesLoading = false,
   consultaAplicada = null,
+  consultaInicial = null,
   filtrosPendientes = false,
   reloadRef,
 }) {
@@ -75,6 +79,8 @@ export default function VentasPorAnunciosPanel({
   const dataRef = useRef(null);
   const dataKeyRef = useRef(null);
   const keyNowRef = useRef(null);
+  const aperturaHechaRef = useRef(false);
+  const firmaAperturaRef = useRef(null);
 
   const params = useMemo(() => {
     const conn = apiConexionWhatsappParam(conexionSeleccionadaId);
@@ -92,6 +98,10 @@ export default function VentasPorAnunciosPanel({
     aplicados: consultaAplicada,
     pendientes,
   });
+  const paramsPeriodo = useMemo(
+    () => paramsPeriodoConFiltrosAplicados(params, consultaAplicada, consultaInicial),
+    [params, consultaAplicada, consultaInicial]
+  );
 
   const cacheKey = useMemo(
     () =>
@@ -119,6 +129,19 @@ export default function VentasPorAnunciosPanel({
       }),
     [usuarioId, paramsApertura]
   );
+  const cacheKeyPeriodo = useMemo(
+    () =>
+      buildMetricasCacheKey({
+        usuarioId,
+        periodo: paramsPeriodo.periodo,
+        desde: paramsPeriodo.desde || null,
+        hasta: paramsPeriodo.hasta || null,
+        flujoId: null,
+        conexionWhatsappId: paramsPeriodo.conexion_whatsapp_id || null,
+        section: CACHE_SECTION,
+      }),
+    [usuarioId, paramsPeriodo]
+  );
 
   const applyData = useCallback((next, key, at) => {
     dataRef.current = next;
@@ -132,19 +155,31 @@ export default function VentasPorAnunciosPanel({
 
   const paramsRef = useRef(params);
   const paramsAperturaRef = useRef(paramsApertura);
+  const paramsPeriodoRef = useRef(paramsPeriodo);
   const cacheKeyRef = useRef(cacheKey);
   const cacheKeyAperturaRef = useRef(cacheKeyApertura);
+  const cacheKeyPeriodoRef = useRef(cacheKeyPeriodo);
   paramsRef.current = params;
   paramsAperturaRef.current = paramsApertura;
+  paramsPeriodoRef.current = paramsPeriodo;
   cacheKeyRef.current = cacheKey;
   cacheKeyAperturaRef.current = cacheKeyApertura;
+  cacheKeyPeriodoRef.current = cacheKeyPeriodo;
 
   const load = useCallback(
-    async ({ force = true, usarSeleccion = false, motivo = "actualizar" } = {}) => {
+    async ({ force = true, usarSeleccion = false, usarPeriodoAplicado = false, motivo = "actualizar" } = {}) => {
       const decision = decidirConsultaVentasAnuncios({ abierto: true, motivo });
       if (!decision.consultar || !filtersReady || !usuarioId) return;
-      const key = usarSeleccion ? cacheKeyRef.current : cacheKeyAperturaRef.current;
-      const paramsConsulta = usarSeleccion ? paramsRef.current : paramsAperturaRef.current;
+      const key = usarSeleccion
+        ? cacheKeyRef.current
+        : usarPeriodoAplicado
+          ? cacheKeyPeriodoRef.current
+          : cacheKeyAperturaRef.current;
+      const paramsConsulta = usarSeleccion
+        ? paramsRef.current
+        : usarPeriodoAplicado
+          ? paramsPeriodoRef.current
+          : paramsAperturaRef.current;
       const capturedEpoch = metricasCacheEpoch(usuarioId, CACHE_SECTION);
       const gen = ++requestGenRef.current;
       const had = dataRef.current != null;
@@ -203,10 +238,18 @@ export default function VentasPorAnunciosPanel({
     };
   }, [reloadRef]);
 
+  const firmaTemporal = firmaTemporalConsulta(params);
+
   useEffect(() => {
     let cancelled = false;
     const ready = Boolean(filtersReady && usuarioId);
-    const decision = decidirConsultaVentasAnuncios({ abierto: true, motivo: "abrir" });
+    const cambioPeriodo =
+      RECARGAR_METRICAS_POR_CAMBIO_DE_PERIODO &&
+      aperturaHechaRef.current &&
+      firmaAperturaRef.current != null &&
+      firmaAperturaRef.current !== firmaTemporal;
+    const motivo = cambioPeriodo ? "periodo" : "abrir";
+    const decision = decidirConsultaVentasAnuncios({ abierto: true, motivo });
     const timer = setTimeout(() => {
       if (cancelled) return;
       if (!ready) {
@@ -215,10 +258,15 @@ export default function VentasPorAnunciosPanel({
         return;
       }
       if (!decision.consultar) return;
+      if (aperturaHechaRef.current && !cambioPeriodo) return;
 
-      const key = cacheKeyAperturaRef.current;
+      aperturaHechaRef.current = true;
+      firmaAperturaRef.current = firmaTemporalConsulta(paramsRef.current);
+
+      const key = cambioPeriodo ? cacheKeyPeriodoRef.current : cacheKeyAperturaRef.current;
       const cached = readMetricasCache(key);
       if (
+        !cambioPeriodo &&
         CACHE_VISUAL_VENTAS_ANUNCIOS_DECIDE_LECTURA &&
         cached?.data != null
       ) {
@@ -234,15 +282,20 @@ export default function VentasPorAnunciosPanel({
       const sameKey = dataRef.current != null;
       setLoading(!sameKey);
       setUpdating(sameKey);
-      loadRef.current({ force: true, usarSeleccion: false, motivo: "abrir" });
-    }, ready ? METRICAS_SECTION_OPEN_DELAY_MS : 0);
+      loadRef.current({
+        force: true,
+        usarSeleccion: false,
+        usarPeriodoAplicado: cambioPeriodo,
+        motivo,
+      });
+    }, ready && !cambioPeriodo ? METRICAS_SECTION_OPEN_DELAY_MS : 0);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
       requestGenRef.current += 1;
     };
-  }, [filtersReady, usuarioId, applyData]);
+  }, [filtersReady, usuarioId, applyData, firmaTemporal]);
 
   const visible = data;
   const tabla = paginarOrigenes(visible?.origenes || [], page);
@@ -259,8 +312,9 @@ export default function VentasPorAnunciosPanel({
       </p>
       {filtrosPendientes ? (
         <p className="ventasAnunciosAvisoSecundario" role="status">
-          Los datos mostrados corresponden a la última consulta. Pulsa Actualizar para usar los
-          filtros seleccionados.
+          {updating
+            ? "Actualizando la consulta seleccionada…"
+            : "Los datos mostrados corresponden a la última consulta. Pulsa Actualizar para usar los filtros seleccionados."}
         </p>
       ) : null}
       {flujoId && apiConexionWhatsappParam(conexionSeleccionadaId) ? (

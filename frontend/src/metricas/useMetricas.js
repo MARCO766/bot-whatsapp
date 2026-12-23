@@ -18,10 +18,14 @@ import { apiConexionWhatsappParam } from "../utils/conexionesInbox";
 import { metricasSectionView } from "./metricasSectionView";
 import {
   RECARGAR_METRICAS_POR_CAMBIO_DE_FILTROS,
+  RECARGAR_METRICAS_POR_CAMBIO_DE_PERIODO,
   RECARGAR_METRICAS_POR_SOCKET,
   filtrosPendientesDeConsulta,
   firmaConsultaMetricas,
+  firmaTemporalConsulta,
+  copiarParamsConsulta,
   paramsDeAperturaSeccion,
+  paramsPeriodoConFiltrosAplicados,
 } from "./cargaManual";
 import {
   METRICAS_SECTION_OPEN_DELAY_MS,
@@ -104,6 +108,7 @@ export function useMetricas(
   const [sectionError, setSectionError] = useState(initialSectionError);
   const [authError, setAuthError] = useState(null);
   const [consultaAplicada, setConsultaAplicada] = useState(null);
+  const [consultaInicial, setConsultaInicial] = useState(null);
   const requestSeqRef = useRef(0);
   const lazyGenRef = useRef({ series: 0, diagnostico: 0 });
   const seriesOpenRef = useRef(seriesOpen);
@@ -114,6 +119,8 @@ export function useMetricas(
   const keyNowRef = useRef({ series: null, diagnostico: null });
   const inicioRef = useRef(false);
   const nucleoEnCursoRef = useRef(null);
+  const firmaTemporalRef = useRef(null);
+  const consultaInicialRef = useRef(null);
   seriesOpenRef.current = seriesOpen;
   diagnosticoOpenRef.current = diagnosticoOpen;
   usuarioIdRef.current = usuarioId;
@@ -185,9 +192,9 @@ export function useMetricas(
     }
   }, [conexionWhatsappId, conexionesLoading]);
 
-  const loadCore = useCallback(async () => {
+  const loadCore = useCallback(async (paramsSolicitados) => {
     const ready = filtersReadyRef.current;
-    const paramsConsulta = paramsRef.current;
+    const paramsConsulta = paramsSolicitados || paramsRef.current;
     if (!ready) {
       if (!conexionesLoading && conexionWhatsappId != null) {
         requestSeqRef.current += 1;
@@ -265,19 +272,20 @@ export function useMetricas(
   }, [conexionesLoading, conexionWhatsappId, hideFunnel, hideHeatmap, hideFlujos]);
 
   const loadLazy = useCallback(
-    async (section, { force = false, usarSeleccion = false } = {}) => {
+    async (section, { force = false, usarSeleccion = false, paramsConsulta: paramsExplicitos = null } = {}) => {
       if (!filtersReadyRef.current || !usuarioId) return;
       if (section !== "series" && section !== "diagnostico") return;
-      const paramsConsulta = usarSeleccion || !consultaAplicadaRef.current
-        ? paramsRef.current
-        : paramsDeAperturaSeccion({
-            seleccionados: paramsRef.current,
-            aplicados: consultaAplicadaRef.current,
-            pendientes: filtrosPendientesDeConsulta(
-              paramsRef.current,
-              consultaAplicadaRef.current
-            ),
-          });
+      const paramsConsulta = paramsExplicitos
+        || (usarSeleccion || !consultaAplicadaRef.current
+          ? paramsRef.current
+          : paramsDeAperturaSeccion({
+              seleccionados: paramsRef.current,
+              aplicados: consultaAplicadaRef.current,
+              pendientes: filtrosPendientesDeConsulta(
+                paramsRef.current,
+                consultaAplicadaRef.current
+              ),
+            }));
       const key = cacheKeyForParams(section, paramsConsulta);
       const capturedEpoch = metricasCacheEpoch(usuarioId, section);
       const gen = ++lazyGenRef.current[section];
@@ -368,10 +376,38 @@ export function useMetricas(
     if (!filtersReady || inicioRef.current) return undefined;
     if (RECARGAR_METRICAS_POR_CAMBIO_DE_FILTROS) return undefined;
     inicioRef.current = true;
-    loadCoreRef.current();
+    firmaTemporalRef.current = firmaTemporalConsulta(paramsRef.current);
+    if (!consultaInicialRef.current) {
+      const inicial = copiarParamsConsulta(paramsRef.current);
+      consultaInicialRef.current = inicial;
+      setConsultaInicial(inicial);
+    }
+    loadCoreRef.current(consultaInicialRef.current);
     loadFlujosListaRef.current();
     return undefined;
   }, [filtersReady]);
+
+  const firmaTemporal = firmaTemporalConsulta(params);
+
+  useEffect(() => {
+    if (!RECARGAR_METRICAS_POR_CAMBIO_DE_PERIODO) return undefined;
+    if (!filtersReady || !inicioRef.current) return undefined;
+    if (firmaTemporalRef.current === firmaTemporal) return undefined;
+    firmaTemporalRef.current = firmaTemporal;
+    const paramsPeriodo = paramsPeriodoConFiltrosAplicados(
+      paramsRef.current,
+      consultaAplicadaRef.current,
+      consultaInicialRef.current
+    );
+    loadCoreRef.current(paramsPeriodo);
+    if (seriesOpenRef.current) {
+      loadLazyRef.current("series", { force: true, paramsConsulta: paramsPeriodo });
+    }
+    if (diagnosticoOpenRef.current) {
+      loadLazyRef.current("diagnostico", { force: true, paramsConsulta: paramsPeriodo });
+    }
+    return undefined;
+  }, [filtersReady, firmaTemporal]);
 
   useEffect(() => {
     if (seriesOpen) return undefined;
@@ -460,6 +496,7 @@ export function useMetricas(
     updating,
     reload,
     consultaAplicada,
+    consultaInicial,
     filtrosPendientes,
     paramsSeleccionados: params,
   };
