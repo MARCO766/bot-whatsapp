@@ -214,11 +214,30 @@ async function registrarEntradaCtwa(params, deps = {}) {
 
   const row = Array.isArray(res?.data) ? res.data[0] : res?.data;
   if (row?.id) {
+    await reintentarAtribucionSiLeadNuevo({ ...payload, ...row }, deps);
     return { registered: true, duplicate: false, row };
   }
 
   // ignore-duplicates + return=representation → body vacío si ya existía
   return { registered: false, duplicate: true, row: null };
+}
+
+async function reintentarAtribucionSiLeadNuevo(lead, deps = {}) {
+  const debeReintentar =
+    deps.reintentarTrasLead === true || typeof deps.post !== "function";
+  if (!debeReintentar) return;
+
+  try {
+    const {
+      reintentarAtribucionesTrasLeadNuevo,
+    } = require("./ventaAtribucion/ventaAtribucionService");
+    await reintentarAtribucionesTrasLeadNuevo(lead, deps);
+  } catch (error) {
+    console.error(
+      "[VENTA_ATRIBUCION] el lead quedó registrado y el reintento de atribución no se pudo completar",
+      error?.message || error
+    );
+  }
 }
 
 module.exports = {

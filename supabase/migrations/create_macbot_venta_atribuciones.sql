@@ -17,7 +17,8 @@
 -- supabase/migrations/alter_macbot_venta_atribuciones_solo_atribuidas.sql
 --
 -- Cada conversión atribuida puede tener como máximo una venta.
--- Las filas son append-only: no se actualizan cuando llega un anuncio nuevo.
+-- Si llega un anuncio válido más reciente anterior a la venta, la fila se
+-- actualiza de forma condicional. Nunca se atribuye un anuncio posterior.
 -- La identidad de la venta es conversion_id, no el teléfono.
 
 create table if not exists public.macbot_venta_atribuciones (
@@ -181,3 +182,12 @@ create policy macbot_venta_atribuciones_service_role_all
   with check (true);
 
 grant select, insert on public.macbot_venta_atribuciones to service_role;
+
+grant update (
+  ctwa_ad_id,
+  source_type,
+  evento_en,
+  lead_id,
+  lead_message_id,
+  motivo
+) on public.macbot_venta_atribuciones to service_role;
