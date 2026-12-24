@@ -63,6 +63,11 @@ function conexionFilter(conexionWhatsappId) {
   return `&conexion_whatsapp_id=eq.${encodeFilter(conexionWhatsappId)}`;
 }
 
+function flujoFilter(flujoId) {
+  if (!flujoId) return "";
+  return `&flujo_id=eq.${encodeFilter(flujoId)}`;
+}
+
 function liberarTurno() {
   estado.activas = Math.max(0, estado.activas - 1);
   const siguiente = estado.cola.shift();
@@ -166,6 +171,7 @@ async function leerPasada({
   desde,
   hasta,
   conexionWhatsappId,
+  filtroExtra,
   deps,
   report,
   guardarFilas,
@@ -176,6 +182,7 @@ async function leerPasada({
   let cursor = null;
   let paginas = 0;
   let primeraLlena = false;
+  const extra = filtroExtra ? String(filtroExtra) : "";
 
   while (paginas < MAX_PAGES) {
     const query =
@@ -184,6 +191,7 @@ async function leerPasada({
       `&usuario_id=eq.${encodeFilter(usuarioId)}` +
       `&${campoFecha}=gte.${encodeFilter(desde)}` +
       `&${campoFecha}=lte.${encodeFilter(hasta)}` +
+      extra +
       conexionFilter(conexionWhatsappId) +
       cursorFilter(campoFecha, cursor) +
       `&order=${campoFecha}.asc,id.asc` +
@@ -213,7 +221,7 @@ async function leerPasada({
     if (lote.length < PAGE_SIZE) {
       const paginaVaciaTrasLlena = lote.length === 0 && paginas > 1;
       if (cursor && !paginaVaciaTrasLlena) {
-        const extra = await comprobarSiguiente({
+        const haySiguiente = await comprobarSiguiente({
           url,
           tabla,
           campoFecha,
@@ -221,11 +229,12 @@ async function leerPasada({
           desde,
           hasta,
           conexionWhatsappId,
+          filtroExtra: extra,
           cursor,
           deps,
           report,
         });
-        if (extra) {
+        if (haySiguiente) {
           throw httpError(
             "Los datos cambiaron durante la lectura. Vuelve a intentarlo.",
             503,
@@ -238,7 +247,7 @@ async function leerPasada({
   }
 
   if (cursor) {
-    const extra = await comprobarSiguiente({
+    const haySiguiente = await comprobarSiguiente({
       url,
       tabla,
       campoFecha,
@@ -246,11 +255,12 @@ async function leerPasada({
       desde,
       hasta,
       conexionWhatsappId,
+      filtroExtra: extra,
       cursor,
       deps,
       report,
     });
-    if (extra) {
+    if (haySiguiente) {
       throw httpError(
         "Hay más de 10.000 registros en el periodo. Acorta el rango e inténtalo de nuevo.",
         422,
@@ -270,22 +280,25 @@ async function comprobarSiguiente({
   desde,
   hasta,
   conexionWhatsappId,
+  filtroExtra,
   cursor,
   deps,
   report,
 }) {
+  const filtro = filtroExtra ? String(filtroExtra) : "";
   const checkUrl =
     `${url}/rest/v1/${tabla}` +
     `?select=${encodeFilter(`id,${campoFecha}`)}` +
     `&usuario_id=eq.${encodeFilter(usuarioId)}` +
     `&${campoFecha}=gte.${encodeFilter(desde)}` +
     `&${campoFecha}=lte.${encodeFilter(hasta)}` +
+    filtro +
     conexionFilter(conexionWhatsappId) +
     cursorFilter(campoFecha, cursor) +
     `&order=${campoFecha}.asc,id.asc` +
     `&limit=1`;
-  const extra = await getJson(checkUrl, deps, report);
-  return extra.length > 0;
+  const siguientes = await getJson(checkUrl, deps, report);
+  return siguientes.length > 0;
 }
 
 function mismasFilas(primera, segunda) {
@@ -330,13 +343,14 @@ async function validarLinea({ usuarioId, conexionWhatsappId, deps, report }) {
   }
 }
 
-function claveInforme({ usuarioId, periodo, desde, hasta, conexionWhatsappId }) {
+function claveInforme({ usuarioId, periodo, desde, hasta, conexionWhatsappId, flujoId }) {
   return JSON.stringify([
     usuarioId,
     periodo || null,
     desde,
     hasta,
     conexionWhatsappId || null,
+    flujoId || null,
   ]);
 }
 
@@ -396,14 +410,19 @@ async function leerInforme(params, deps = {}) {
         leerTabla({
           ...comun,
           tabla: "macbot_ctwa_leads",
-          select: "id,cliente_numero,conexion_whatsapp_id,ctwa_ad_id,created_at",
-          campoFecha: "created_at",
+          select: "id,cliente_numero,conexion_whatsapp_id,ctwa_ad_id,source_type,evento_en",
+          campoFecha: "evento_en",
+          filtroExtra: "&source_type=eq.ad&ctwa_ad_id=not.is.null",
         }),
         leerTabla({
           ...comun,
-          tabla: "crm_conversiones",
-          select: "id,valor,moneda,creado_en,conexion_whatsapp_id",
-          campoFecha: "creado_en",
+          tabla: "macbot_venta_atribuciones",
+          select:
+            "id,conversion_id,ctwa_ad_id,source_type,estado,valor,moneda,conversion_creado_en,conexion_whatsapp_id,flujo_id",
+          campoFecha: "conversion_creado_en",
+          filtroExtra:
+            "&estado=eq.atribuida&source_type=eq.ad&ctwa_ad_id=not.is.null" +
+            flujoFilter(params.flujoId),
         }),
       ]);
       const fallo = lecturas.find((item) => item.status === "rejected");

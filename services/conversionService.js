@@ -170,7 +170,7 @@ function mismaOperacionRegistrada(row, payload) {
 
 async function leerConversionPorId(id) {
   const res = await axios.get(
-    `${SUPABASE_URL}/rest/v1/crm_conversiones?id=eq.${encodeURIComponent(id)}&select=id,usuario_id,cliente_numero,conexion_whatsapp_id,valor,moneda,origen&limit=1`,
+    `${SUPABASE_URL}/rest/v1/crm_conversiones?id=eq.${encodeURIComponent(id)}&select=id,usuario_id,flujo_id,nodo_id,cliente_numero,conexion_whatsapp_id,valor,moneda,origen,metadata,creado_en&limit=1`,
     { headers: headers() }
   );
   const rows = Array.isArray(res.data) ? res.data : [];

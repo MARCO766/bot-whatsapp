@@ -1,8 +1,10 @@
 export const CACHE_TTL_MS = 15 * 60 * 1000;
 export const PAGE_SIZE_TABLA = 20;
-export const ATRIBUCION_PENDIENTE = "Pendiente de atribución";
 export const AVISO_ORIGEN =
-  "MacBot no conserva actualmente si el origen es un anuncio o una publicación.";
+  "Este panel cuenta solo leads de anuncios de Meta con ctwa_ad_id válido y las ventas atribuidas a esos anuncios.";
+
+export const AVISO_FLUJO =
+  "Las ventas atribuidas corresponden al flujo seleccionado. Los leads publicitarios corresponden a toda la conexión WhatsApp y al periodo, porque el registro de leads no guarda el flujo.";
 
 export const CACHE_SECTION = "ventasAnuncios";
 
@@ -65,8 +67,8 @@ export function validarRespuestaVentasAnuncios(data) {
     if (!Number.isFinite(Number(origen.leadsUnicos)) || !Number.isFinite(Number(origen.entradas))) {
       throw new Error("La respuesta de ventas por anuncios no es válida");
     }
-    if (origen.ventas != null) {
-      throw new Error("La respuesta incluye ventas atribuidas antes de tiempo");
+    if (origen.ventas == null || !Number.isFinite(Number(origen.ventas))) {
+      throw new Error("La respuesta de ventas por anuncios no es válida");
     }
   }
   if (data.sinLinea != null) {

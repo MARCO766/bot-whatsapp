@@ -30,7 +30,7 @@ export default function VentasPorAnunciosSection({
         <span className="ventasAnunciosTitleBlock">
           <h2 id="ventas-anuncios-title">📣 Ventas por anuncios</h2>
           <p className="ventasAnunciosHint">
-            Leads y entradas por ID de origen. Las ventas del periodo aún no están atribuidas.
+            Leads de anuncios y ventas atribuidas por ID de origen.
           </p>
         </span>
         <span className="ventasAnunciosDisclosure__chevron" aria-hidden="true">

@@ -21,6 +21,10 @@ const {
   registrarConversion,
   parseConversionFromNodo,
 } = require("./conversionService");
+const { resolverClaveConversionNodo } = require("./conversionNodoClave");
+const {
+  atribuirVentaConversionSinRomper,
+} = require("./ventaAtribucion/ventaAtribucionService");
 const {
   ejecutarNodoIA,
   enriquecerContextoFlujo,
@@ -57,6 +61,7 @@ const {
 const {
   iniciarEsperaLectorPago,
   procesarImagenLectorPago,
+  obtenerEstadoLectorPagoPorId,
 } = require("./lectorPagoService");
 const { esTipoIA, resolverTipoRaw } = require("./seguimiento/detectarTipoNodo");
 const {
@@ -1082,7 +1087,52 @@ async function ejecutarFlujo(
       visitados: ctx.visitados ? Array.from(ctx.visitados) : [],
     });
 
-    await registrarConversion({
+    const metadata = {
+      source: "conversion_node",
+      nodeName,
+      flujoNombre: opts.flujoNombre || null,
+      trigger: "nodo_flujo",
+      tipo,
+    };
+
+    let conversionId = null;
+    try {
+      const estadoTransportado =
+        opts.lectorPagoEstadoId != null && String(opts.lectorPagoEstadoId).trim() !== ""
+          ? String(opts.lectorPagoEstadoId).trim()
+          : null;
+      const lectorPagoEstadoId = estadoTransportado
+        ? await resolverEstadoLectorParaConversion({
+            estadoId: estadoTransportado,
+            usuarioId,
+            conexionWhatsappId: conexionParaConversion,
+            flujoId,
+            nodoLectorId: opts.lectorContinuarDesdeNodoId || null,
+          })
+        : null;
+      if (!estadoTransportado || lectorPagoEstadoId) {
+        const clave = resolverClaveConversionNodo({
+          usuarioId,
+          conexionWhatsappId: conexionParaConversion,
+          flujoId,
+          nodoId,
+          messageId: estadoTransportado ? null : opts.messageId || null,
+          lectorPagoEstadoId,
+        });
+        if (clave?.conversionId) {
+          conversionId = clave.conversionId;
+          metadata.idempotencia_tipo = clave.tipo;
+          metadata.idempotencia_clave = clave.clave;
+        }
+      }
+    } catch (errClave) {
+      console.log(
+        "[CONVERSION] clave de idempotencia no disponible; se registra la venta",
+        errClave?.message || errClave
+      );
+    }
+
+    const conversion = await registrarConversion({
       usuarioId,
       flujoId,
       nodoId,
@@ -1091,14 +1141,13 @@ async function ejecutarFlujo(
       valor,
       moneda,
       origen: origen || "flujo",
-      metadata: {
-        source: "conversion_node",
-        nodeName,
-        flujoNombre: opts.flujoNombre || null,
-        trigger: "nodo_flujo",
-        tipo,
-      },
+      metadata,
+      conversionId,
     });
+
+    if (conversion?.id) {
+      await atribuirVentaConversionSinRomper(conversion);
+    }
   }
 
   async function ejecutarNodo(nodoId, visitados = new Set(), runOpts) {
@@ -2009,6 +2058,55 @@ async function ejecutarFlujo(
   }
 }
 
+function textoIdempotencia(valor) {
+  if (valor == null) return "";
+  return String(valor).trim();
+}
+
+function mismaConexionIdempotencia(a, b) {
+  const izquierda = textoIdempotencia(a) || null;
+  const derecha = textoIdempotencia(b) || null;
+  return izquierda === derecha;
+}
+
+/**
+ * Acepta solo el estadoId transportado por la continuación.
+ * No busca el último pago. Si la lectura falla o no coincide, no hay clave.
+ */
+async function resolverEstadoLectorParaConversion({
+  estadoId,
+  usuarioId,
+  conexionWhatsappId,
+  flujoId,
+  nodoLectorId,
+} = {}) {
+  const id = textoIdempotencia(estadoId);
+  const nodoLector = textoIdempotencia(nodoLectorId);
+  if (!id || !nodoLector) return null;
+
+  let fila = null;
+  try {
+    fila = await obtenerEstadoLectorPagoPorId(id);
+  } catch (err) {
+    console.log(
+      "[CONVERSION] lectura del lector falló; se registra la venta sin esa clave",
+      err?.response?.data?.message || err?.message || err
+    );
+    return null;
+  }
+
+  if (!fila) return null;
+  if (textoIdempotencia(fila.id) !== id) return null;
+  if (textoIdempotencia(fila.estado_pago) !== "valido") return null;
+  if (textoIdempotencia(fila.usuario_id) !== textoIdempotencia(usuarioId)) return null;
+  if (!mismaConexionIdempotencia(fila.conexion_whatsapp_id, conexionWhatsappId)) {
+    return null;
+  }
+  if (textoIdempotencia(fila.flujo_id) !== textoIdempotencia(flujoId)) return null;
+  if (textoIdempotencia(fila.nodo_id) !== nodoLector) return null;
+  return id;
+}
+
 async function continuarFlujoDesdeLectorPago(numero, usuarioId, resultado) {
   const flujoId = resultado?.flujoId;
   const nodoId = resultado?.nodoId;
@@ -2036,11 +2134,17 @@ async function continuarFlujoDesdeLectorPago(numero, usuarioId, resultado) {
       ? String(resultado.conexionWhatsappId).trim()
       : null;
 
+  const estadoId =
+    resultado?.estadoId != null && String(resultado.estadoId).trim() !== ""
+      ? String(resultado.estadoId).trim()
+      : null;
+
   await ejecutarFlujo(numero, flujoDatos, usuarioId, flujo.id, {
     lectorContinuarDesdeNodoId: nodoId,
     visitadosLector: [nodoId],
     flujoNombre: flujo.nombre || null,
     conexionWhatsappId: conexionReanudar,
+    lectorPagoEstadoId: estadoId,
   });
 
   return true;

@@ -1,6 +1,7 @@
 /**
- * Orquesta la Fase 1 de Ventas por anuncios.
+ * Orquesta Ventas por anuncios.
  * usuario_id sale siempre de la sesión.
+ * Solo cuenta leads de anuncio y ventas atribuidas.
  */
 
 const { resolveDateRange } = require("../dateRangeService");
@@ -8,7 +9,10 @@ const { leerInforme } = require("./repositorio");
 const { computeVentasPorAnuncios, normalizarConexion } = require("./resumen");
 
 const AVISO_ORIGEN =
-  "MacBot no conserva actualmente si el origen es un anuncio o una publicación.";
+  "Este panel cuenta solo leads de anuncios de Meta con ctwa_ad_id válido y las ventas atribuidas a esos anuncios.";
+
+const AVISO_FLUJO =
+  "Las ventas atribuidas corresponden al flujo seleccionado. Los leads publicitarios corresponden a toda la conexión WhatsApp y al periodo, porque el registro de leads no guarda el flujo.";
 
 /**
  * Ventana estable de los periodos dinámicos (hoy, ayer, 7d, 30d, 90d).
@@ -93,6 +97,7 @@ async function computeVentasAnuncios(usuarioId, query = {}, deps = {}) {
       desde: rango.desde,
       hasta: rango.hasta,
       conexionWhatsappId,
+      flujoId: flujoId || null,
     },
     deps
   );
@@ -101,14 +106,16 @@ async function computeVentasAnuncios(usuarioId, query = {}, deps = {}) {
     leads: lectura.leads,
     ventas: lectura.ventas,
     conexionWhatsappId,
+    flujoId: flujoId || null,
   });
 
   return {
     ok: true,
     leidoEn: now.toISOString(),
     rango,
-    flujoIgnorado: Boolean(flujoId),
+    flujoIgnorado: false,
     avisoOrigen: AVISO_ORIGEN,
+    avisoFlujo: flujoId ? AVISO_FLUJO : null,
     kpis: {
       leadsUnicos: resumen.leadsUnicos,
       ventas: resumen.ventas,
@@ -117,12 +124,14 @@ async function computeVentasAnuncios(usuarioId, query = {}, deps = {}) {
     origenes: resumen.origenes,
     origenesTotal: resumen.origenesTotal,
     origenesOmitidos: resumen.origenesOmitidos,
+    ventasFueraDeTabla: resumen.ventasFueraDeTabla,
     sinLinea: resumen.sinLinea,
   };
 }
 
 module.exports = {
   AVISO_ORIGEN,
+  AVISO_FLUJO,
   VENTANA_INFORME_MS,
   computeVentasAnuncios,
 };

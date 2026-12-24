@@ -816,6 +816,21 @@ async function obtenerUltimoEstadoLector({ usuarioId, clienteNumero, conexionWha
   return res.data?.[0] || null;
 }
 
+/** Lectura puntual por id. No busca el último pago ni reconstruye el ciclo. */
+async function obtenerEstadoLectorPagoPorId(estadoId) {
+  const id = estadoId == null ? "" : String(estadoId).trim();
+  if (!SUPABASE_URL || !SUPABASE_KEY || !id) return null;
+
+  const res = await axios.get(
+    `${SUPABASE_URL}/rest/v1/lector_pagos_estado?id=eq.${encodeURIComponent(
+      id
+    )}&select=id,usuario_id,conexion_whatsapp_id,flujo_id,nodo_id,estado_pago&limit=1`,
+    { headers: supabaseHeaders() }
+  );
+
+  return res.data?.[0] || null;
+}
+
 function productoYaEntregado(estado) {
   if (!estado) return false;
   if (estado.producto_entregado_at) return true;
@@ -1223,6 +1238,7 @@ async function procesarImagenLectorPago({
       rm_node_id: esRemarketing ? estado.nodo_id || null : null,
       flujoId: estado.flujo_id || null,
       nodoId: estado.nodo_id || null,
+      estadoId: estado.id || null,
       conexionWhatsappId:
         conexion || normalizarConexionId(estado.conexion_whatsapp_id) || null,
       lectura,
@@ -1460,6 +1476,7 @@ async function cancelarEsperaLectorPagoPorExpiracion({
 module.exports = {
   iniciarEsperaLectorPago,
   procesarImagenLectorPago,
+  obtenerEstadoLectorPagoPorId,
   cancelarEsperaLectorPagoPorResetbot,
   cancelarEsperaLectorPagoPorExpiracion,
   resolverFuenteImagenComprobante,

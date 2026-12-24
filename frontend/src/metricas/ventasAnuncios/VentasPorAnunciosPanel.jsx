@@ -21,7 +21,7 @@ import {
 } from "../cargaManual";
 import { VentasAnunciosApiError, fetchVentasPorAnuncios } from "./api";
 import {
-  ATRIBUCION_PENDIENTE,
+  AVISO_FLUJO,
   AVISO_ORIGEN,
   CACHE_SECTION,
   paginarOrigenes,
@@ -110,7 +110,7 @@ export default function VentasPorAnunciosPanel({
         periodo: params.periodo,
         desde: params.desde || null,
         hasta: params.hasta || null,
-        flujoId: null,
+        flujoId: params.flujo_id || null,
         conexionWhatsappId: params.conexion_whatsapp_id || null,
         section: CACHE_SECTION,
       }),
@@ -123,7 +123,7 @@ export default function VentasPorAnunciosPanel({
         periodo: paramsApertura.periodo,
         desde: paramsApertura.desde || null,
         hasta: paramsApertura.hasta || null,
-        flujoId: null,
+        flujoId: paramsApertura.flujo_id || null,
         conexionWhatsappId: paramsApertura.conexion_whatsapp_id || null,
         section: CACHE_SECTION,
       }),
@@ -136,7 +136,7 @@ export default function VentasPorAnunciosPanel({
         periodo: paramsPeriodo.periodo,
         desde: paramsPeriodo.desde || null,
         hasta: paramsPeriodo.hasta || null,
-        flujoId: null,
+        flujoId: paramsPeriodo.flujo_id || null,
         conexionWhatsappId: paramsPeriodo.conexion_whatsapp_id || null,
         section: CACHE_SECTION,
       }),
@@ -301,6 +301,12 @@ export default function VentasPorAnunciosPanel({
   const tabla = paginarOrigenes(visible?.origenes || [], page);
   const hora = horaLectura(visible?.leidoEn) || (fetchedAt ? horaLectura(new Date(fetchedAt).toISOString()) : "");
   const avisoRecarga = visible && error && !loading && !updating ? error : null;
+  const flujoSeleccionado = String(flujoId || "").trim();
+  const flujoDeDatos = filtrosPendientes
+    ? String(consultaAplicada?.flujo_id || "").trim()
+    : String(flujoSeleccionado || consultaAplicada?.flujo_id || "").trim();
+  const avisoFlujoVisible =
+    flujoSeleccionado || flujoDeDatos ? visible?.avisoFlujo || AVISO_FLUJO : null;
 
   return (
     <div id="ventas-anuncios-panel">
@@ -308,8 +314,13 @@ export default function VentasPorAnunciosPanel({
         {visible?.avisoOrigen || AVISO_ORIGEN}
       </p>
       <p className="ventasAnunciosAvisoSecundario">
-        Entradas registradas con un ID de origen de Meta. Los leads y las entradas se cuentan por ese ID.
+        Solo se cuentan leads de anuncios de Meta con ctwa_ad_id válido. Las entradas se cuentan por ese ID.
       </p>
+      {avisoFlujoVisible ? (
+        <p className="ventasAnunciosAviso" role="note">
+          {avisoFlujoVisible}
+        </p>
+      ) : null}
       {filtrosPendientes ? (
         <p className="ventasAnunciosAvisoSecundario" role="status">
           {updating
@@ -317,12 +328,6 @@ export default function VentasPorAnunciosPanel({
             : "Los datos mostrados corresponden a la última consulta. Pulsa Actualizar para usar los filtros seleccionados."}
         </p>
       ) : null}
-      {flujoId && apiConexionWhatsappParam(conexionSeleccionadaId) ? (
-        <p className="ventasAnunciosAvisoSecundario" role="note">
-          El filtro de flujo no se aplica en esta sección, porque los orígenes no guardan flujo.
-        </p>
-      ) : null}
-
       {!visible && loading ? (
         <div className="ventasAnunciosEstado">
           <strong>Cargando ventas por anuncios…</strong>
@@ -364,16 +369,22 @@ export default function VentasPorAnunciosPanel({
                 <strong className="ventasAnunciosKpiTitle">Leads únicos</strong>
               </div>
               <p className="ventasAnunciosValor">{formatNum(visible.kpis.leadsUnicos)}</p>
-              <span className="ventasAnunciosKpiChip">Personas distintas con origen registrado</span>
+              <span className="ventasAnunciosKpiChip">
+                {flujoDeDatos
+                  ? "Personas distintas de toda la conexión y el periodo, no solo del flujo"
+                  : "Personas distintas que llegaron desde un anuncio"}
+              </span>
             </div>
             <div className="mainCard purple ventasAnunciosKpi">
               <div className="cardTop">
                 <div className="icon">💎</div>
-                <strong className="ventasAnunciosKpiTitle">Ventas registradas (sin atribución)</strong>
+                <strong className="ventasAnunciosKpiTitle">Ventas atribuidas</strong>
               </div>
               <p className="ventasAnunciosValor">{formatNum(visible.kpis.ventas)}</p>
               <span className="ventasAnunciosKpiChip">
-                Del periodo, todavía sin relación con los leads
+                {flujoDeDatos
+                  ? "Solo ventas del flujo seleccionado con anuncio válido anterior a la compra"
+                  : "Solo ventas con anuncio válido anterior a la compra"}
               </span>
             </div>
             <div className="mainCard orange ventasAnunciosKpi">
@@ -382,7 +393,7 @@ export default function VentasPorAnunciosPanel({
                 <strong className="ventasAnunciosKpiTitle">Ingresos</strong>
               </div>
               <IngresosLista items={visible.kpis.ingresosPorMoneda} />
-              <span className="ventasAnunciosKpiChip">Separados por moneda, sin atribución al origen</span>
+              <span className="ventasAnunciosKpiChip">Separados por moneda, solo de ventas atribuidas</span>
             </div>
           </div>
 
@@ -400,7 +411,7 @@ export default function VentasPorAnunciosPanel({
                   <strong>{formatNum(visible.sinLinea.entradas)}</strong>
                 </div>
                 <div>
-                  <span>Ventas registradas (sin atribución)</span>
+                  <span>Ventas atribuidas</span>
                   <strong>{formatNum(visible.sinLinea.ventas)}</strong>
                 </div>
               </div>
@@ -414,6 +425,13 @@ export default function VentasPorAnunciosPanel({
               <p>
                 La suma de leads únicos por origen puede ser mayor que el total general, porque una
                 persona puede entrar por más de un origen.
+                {flujoDeDatos
+                  ? " Los leads de cada origen corresponden a toda la conexión y al periodo. Las ventas de cada origen corresponden al flujo seleccionado."
+                  : ""}
+              </p>
+              <p>
+                Si un anuncio tiene ventas atribuidas y no tiene leads en este periodo, igual aparece
+                en la tabla con 0 leads y 0 entradas. Esas ventas siguen en los totales.
               </p>
             </div>
             <div className="ventasAnunciosTableWrap">
@@ -432,7 +450,7 @@ export default function VentasPorAnunciosPanel({
                       <td colSpan={4}>
                         <div className="ventasAnunciosEmpty">
                           <strong>Sin orígenes en este periodo</strong>
-                          <p>No hay entradas registradas con un ID de origen para los filtros actuales.</p>
+                          <p>No hay leads de anuncios ni ventas atribuidas para los filtros actuales.</p>
                         </div>
                       </td>
                     </tr>
@@ -442,7 +460,7 @@ export default function VentasPorAnunciosPanel({
                         <td>{origen.origenId}</td>
                         <td>{formatNum(origen.leadsUnicos)}</td>
                         <td>{formatNum(origen.entradas)}</td>
-                        <td>{origen.atribucion || ATRIBUCION_PENDIENTE}</td>
+                        <td>{formatNum(origen.ventas)}</td>
                       </tr>
                     ))
                   )}
@@ -454,6 +472,15 @@ export default function VentasPorAnunciosPanel({
                 Se muestran {formatNum(visible.origenes.length)} de {formatNum(visible.origenesTotal)}{" "}
                 orígenes. Los totales incluyen todos.
               </p>
+            ) : null}
+            {Number(visible.ventasFueraDeTabla) > 0 ? (
+              <div className="ventasAnunciosSinLinea">
+                <h3>Ventas atribuidas fuera de esta tabla</h3>
+                <p>
+                  Hay {formatNum(visible.ventasFueraDeTabla)} ventas atribuidas cuyo anuncio no entra
+                  en las filas mostradas. Siguen incluidas en los totales de ventas e ingresos.
+                </p>
+              </div>
             ) : null}
             {tabla.totalPages > 1 ? (
               <div className="ventasAnunciosPager">

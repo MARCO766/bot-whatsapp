@@ -49,22 +49,32 @@ function lead(overrides = {}) {
     usuario_id: USER,
     cliente_numero: PHONE,
     conexion_whatsapp_id: LINE_A,
-    ctwa_ad_id: "120363post",
+    ctwa_ad_id: "ad-origen-1",
+    source_type: "ad",
+    evento_en: "2026-11-02T12:00:00.000Z",
     created_at: "2026-11-02T12:00:00.000Z",
     ...overrides,
   };
 }
 
 function venta(overrides = {}) {
+  const creado = overrides.conversion_creado_en || overrides.creado_en || "2026-11-02T13:00:00.000Z";
   return {
     id: "venta-1",
+    conversion_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
     usuario_id: USER,
     valor: 40,
     moneda: "BOB",
-    creado_en: "2026-11-02T13:00:00.000Z",
+    creado_en: creado,
+    conversion_creado_en: creado,
     conexion_whatsapp_id: LINE_A,
     cliente_numero: PHONE,
+    ctwa_ad_id: "ad-origen-1",
+    source_type: "ad",
+    estado: "atribuida",
+    flujo_id: "flujo-a",
     ...overrides,
+    conversion_creado_en: overrides.conversion_creado_en || overrides.creado_en || creado,
   };
 }
 
@@ -72,7 +82,8 @@ function many(prefix, count, factory) {
   return Array.from({ length: count }, (_, index) =>
     factory({
       id: `${prefix}-${String(index + 1).padStart(5, "0")}`,
-      created_at: new Date(Date.UTC(2026, 10, 2, 12, 0, index)).toISOString(),
+      evento_en: new Date(Date.UTC(2026, 10, 2, 12, 0, index)).toISOString(),
+      created_at: new Date(Date.UTC(2026, 10, 2, 18, 0, index)).toISOString(),
       creado_en: new Date(Date.UTC(2026, 10, 2, 13, 0, index)).toISOString(),
     })
   );
@@ -89,8 +100,8 @@ function eqValue(params, key) {
 }
 
 function bound(params, key, prefix) {
-  const raw = params.get(key);
-  if (!raw || !raw.startsWith(prefix)) return null;
+  const raw = params.getAll(key).find((value) => value.startsWith(prefix));
+  if (!raw) return null;
   return raw.slice(prefix.length);
 }
 
@@ -115,6 +126,9 @@ function afterCursor(row, campo, cursor) {
 function filtrar(rows, params, campo) {
   const usuario = eqValue(params, "usuario_id");
   const conexion = eqValue(params, "conexion_whatsapp_id");
+  const sourceType = eqValue(params, "source_type");
+  const estado = eqValue(params, "estado");
+  const adNoNulo = params.get("ctwa_ad_id") === "not.is.null";
   const desde = bound(params, campo, "gte.");
   const hasta = bound(params, campo, "lte.");
   const cursor = cursorOf(params, campo);
@@ -122,6 +136,12 @@ function filtrar(rows, params, campo) {
     .filter((row) => {
       if (usuario && row.usuario_id !== usuario) return false;
       if (conexion && row.conexion_whatsapp_id !== conexion) return false;
+      if (sourceType && row.source_type !== sourceType) return false;
+      if (estado && row.estado !== estado) return false;
+      if (adNoNulo && !String(row.ctwa_ad_id || "").trim()) return false;
+      const flujo = eqValue(params, "flujo_id");
+      if (flujo && row.flujo_id !== flujo) return false;
+      if (row[campo] == null || String(row[campo]).trim() === "") return false;
       const fecha = String(row[campo]);
       if (desde && fecha < desde) return false;
       if (hasta && fecha > hasta) return false;
@@ -166,8 +186,10 @@ async function fakeGet(url, config = {}) {
     const params = parsed.searchParams;
     const limit = Number(params.get("limit") || 1000);
     let rows = [];
-    if (table === "macbot_ctwa_leads") rows = filtrar(state.leads, params, "created_at");
-    else if (table === "crm_conversiones") rows = filtrar(state.ventas, params, "creado_en");
+    if (table === "macbot_ctwa_leads") rows = filtrar(state.leads, params, "evento_en");
+    else if (table === "macbot_venta_atribuciones") {
+      rows = filtrar(state.ventas, params, "conversion_creado_en");
+    }
     else if (table === "conexiones_whatsapp") {
       const id = eqValue(params, "id");
       const usuario = eqValue(params, "usuario_id");
@@ -252,23 +274,65 @@ test("aísla por sesión, ignora el flujo y no devuelve teléfonos", async () =>
   const server = createServer();
   try {
     const res = await request(server, {
-      query: `${RANGO}&flujo_id=flujo-1&usuario_id=${OTHER}`,
+      query: `${RANGO}&flujo_id=flujo-a&usuario_id=${OTHER}`,
     });
     assert.equal(res.status, 200);
     assert.equal(res.body.ok, true);
-    assert.equal(res.body.flujoIgnorado, true);
+    assert.equal(res.body.flujoIgnorado, false);
     assert.equal(res.body.kpis.leadsUnicos, 1);
-    assert.equal(res.body.origenes[0].origenId, "120363post");
-    assert.equal(res.body.origenes[0].ventas, null);
-    assert.equal(res.body.origenes[0].atribucion, "Pendiente de atribución");
-    assert.match(res.body.avisoOrigen, /anuncio o una publicación/);
+    assert.equal(res.body.origenes[0].origenId, "ad-origen-1");
+    assert.equal(res.body.origenes[0].ventas, 1);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.match(res.body.avisoOrigen, /ctwa_ad_id válido/);
     assert.equal(res.raw.includes(PHONE), false);
     assert.equal(res.raw.includes(USER), false);
     assert.equal(res.raw.includes("cliente_numero"), false);
-    assert.equal(calls.some((call) => call.url.includes("flujo_id")), false);
-    assert.equal(calls.some((call) => call.url.includes(`usuario_id=eq.${OTHER}`)), false);
     assert.equal(
-      calls.some((call) => call.url.includes("select=id%2Cvalor%2Cmoneda%2Ccreado_en%2Cconexion_whatsapp_id")),
+      calls.some(
+        (call) =>
+          call.url.includes("macbot_venta_atribuciones") && call.url.includes("flujo_id=eq.flujo-a")
+      ),
+      true
+    );
+    assert.equal(
+      calls.some((call) => call.url.includes("macbot_ctwa_leads") && call.url.includes("flujo_id")),
+      false
+    );
+    assert.equal(calls.some((call) => call.url.includes(`usuario_id=eq.${OTHER}`)), false);
+    assert.equal(calls.some((call) => call.url.includes("/crm_conversiones")), false);
+    assert.equal(calls.some((call) => call.url.includes("/macbot_venta_atribuciones")), true);
+    assert.equal(calls.some((call) => call.url.includes("source_type=eq.ad")), true);
+    assert.equal(
+      calls.some((call) => {
+        const url = decodeURIComponent(call.url);
+        return (
+          url.includes("/macbot_ctwa_leads") &&
+          url.includes("evento_en=gte.") &&
+          url.includes("evento_en=lte.") &&
+          url.includes("order=evento_en.asc,id.asc") &&
+          url.includes("select=id,cliente_numero,conexion_whatsapp_id,ctwa_ad_id,source_type,evento_en")
+        );
+      }),
+      true
+    );
+    assert.equal(
+      calls.some((call) => {
+        const url = decodeURIComponent(call.url);
+        return (
+          url.includes("/macbot_venta_atribuciones") &&
+          url.includes("conversion_creado_en=gte.") &&
+          url.includes("conversion_creado_en=lte.") &&
+          url.includes("order=conversion_creado_en.asc,id.asc")
+        );
+      }),
+      true
+    );
+    assert.equal(
+      calls.some((call) =>
+        decodeURIComponent(call.url).includes(
+          "select=id,conversion_id,ctwa_ad_id,source_type,estado,valor,moneda,conversion_creado_en,conexion_whatsapp_id,flujo_id"
+        )
+      ),
       true
     );
     assert.equal(calls.every((call) => call.timeout <= 8000), true);
@@ -365,7 +429,7 @@ test("una página fallida o un id repetido no devuelve cifras", async () => {
 
     resetEstadoParaTests();
     state.failUrl = null;
-    state.leads = [lead({ id: "dup" }), lead({ id: "dup", created_at: "2026-11-02T12:00:01.000Z" })];
+    state.leads = [lead({ id: "dup" }), lead({ id: "dup", evento_en: "2026-11-02T12:00:01.000Z" })];
     const repetido = await request(server, { query: RANGO });
     assert.equal(repetido.status, 503);
     assert.equal(repetido.body.kpis, undefined);
@@ -422,7 +486,7 @@ test("si la segunda pasada no cuadra, no entrega cifras", async () => {
   let lecturasLeads = 0;
   axios.get = async (url, config) => {
     const res = await fakeGet(url, config);
-    if (String(url).includes("macbot_ctwa_leads") && String(url).includes("select=id%2Ccreated_at")) {
+    if (String(url).includes("macbot_ctwa_leads") && String(url).includes("select=id%2Cevento_en")) {
       lecturasLeads += 1;
       if (lecturasLeads === 1) {
         return { data: res.data.map((row, index) => (index === 0 ? { ...row, id: "otro" } : row)) };
@@ -444,8 +508,8 @@ function limitesConsultados() {
   const valores = calls.flatMap((call) => {
     const params = new URL(call.url).searchParams;
     return [
-      ...params.getAll("created_at"),
-      ...params.getAll("creado_en"),
+      ...params.getAll("evento_en"),
+      ...params.getAll("conversion_creado_en"),
     ];
   });
   return {
@@ -588,12 +652,192 @@ test("rangos personalizados distintos no se mezclan y conservan su precisión", 
   assert.equal(limites.hasta.includes("2026-11-08T03:59:59.998Z"), true);
 });
 
+test("flujo A seleccionado muestra solo ventas del flujo A", async () => {
+  state.ventas = [
+    venta({ id: "venta-a", flujo_id: "flujo-a", valor: 10 }),
+    venta({ id: "venta-b", flujo_id: "flujo-b", valor: 20 }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: `${RANGO}&flujo_id=flujo-a` });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 10, ventas: 1 }]);
+  } finally {
+    server.close();
+  }
+});
+
+test("flujo B seleccionado muestra solo ventas del flujo B", async () => {
+  state.ventas = [
+    venta({ id: "venta-a", flujo_id: "flujo-a", valor: 10 }),
+    venta({ id: "venta-b", flujo_id: "flujo-b", valor: 20 }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: `${RANGO}&flujo_id=flujo-b` });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 20, ventas: 1 }]);
+  } finally {
+    server.close();
+  }
+});
+
+test("sin filtro de flujo muestra todas las ventas atribuidas", async () => {
+  state.ventas = [
+    venta({ id: "venta-a", flujo_id: "flujo-a", valor: 10 }),
+    venta({ id: "venta-b", flujo_id: "flujo-b", valor: 20 }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.ventas, 2);
+    assert.equal(res.body.avisoFlujo, null);
+    assert.equal(calls.some((call) => call.url.includes("flujo_id=")), false);
+  } finally {
+    server.close();
+  }
+});
+
+test("sin filtro de flujo una atribución con flujo_id nulo sí cuenta", async () => {
+  state.ventas = [venta({ id: "historica", flujo_id: null, valor: 15 })];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 15, ventas: 1 }]);
+  } finally {
+    server.close();
+  }
+});
+
+test("con flujo seleccionado una atribución histórica sin flujo_id no entra", async () => {
+  state.ventas = [
+    venta({ id: "venta-a", flujo_id: "flujo-a", valor: 10 }),
+    venta({ id: "historica", flujo_id: null, valor: 15 }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: `${RANGO}&flujo_id=flujo-a` });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 10, ventas: 1 }]);
+    assert.match(res.body.avisoFlujo, /flujo seleccionado/);
+    assert.match(res.body.avisoFlujo, /toda la conexión WhatsApp/);
+    assert.equal(res.body.kpis.leadsUnicos, 1);
+    assert.equal(
+      calls.some((call) => call.url.includes("macbot_ctwa_leads") && call.url.includes("flujo_id")),
+      false
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("los leads no se filtran por flujo aunque se seleccione un flujo", async () => {
+  state.leads = [
+    lead({ id: "lead-1" }),
+    lead({ id: "lead-2", cliente_numero: "59170000002", ctwa_ad_id: "ad-origen-2" }),
+  ];
+  state.ventas = [
+    venta({ id: "venta-a", flujo_id: "flujo-a", valor: 10 }),
+    venta({ id: "venta-b", flujo_id: "flujo-b", ctwa_ad_id: "ad-origen-2", valor: 20 }),
+  ];
+  const server = createServer();
+  try {
+    const sinFlujo = await request(server, { query: RANGO });
+    const conFlujo = await request(server, { query: `${RANGO}&flujo_id=flujo-a` });
+    assert.equal(sinFlujo.body.kpis.leadsUnicos, 2);
+    assert.equal(conFlujo.body.kpis.leadsUnicos, 2);
+    assert.equal(conFlujo.body.kpis.ventas, 1);
+    assert.equal(
+      calls.filter((call) => call.url.includes("macbot_ctwa_leads") && call.url.includes("flujo_id")).length,
+      0
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("los totales y la tabla incluyen una venta cuyo anuncio no tiene leads en el periodo", async () => {
+  state.leads = [lead({ ctwa_ad_id: "ad-origen-1" })];
+  state.ventas = [
+    venta({ id: "con-lead", ctwa_ad_id: "ad-origen-1", valor: 10 }),
+    venta({ id: "sin-lead", ctwa_ad_id: "ad-sin-lead", valor: 25, moneda: "USD" }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    const ventasTabla = res.body.origenes.reduce((suma, item) => suma + item.ventas, 0);
+    const origenSinLead = res.body.origenes.find((item) => item.origenId === "ad-sin-lead");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.ventas, 2);
+    assert.equal(ventasTabla, res.body.kpis.ventas);
+    assert.equal(res.body.ventasFueraDeTabla, 0);
+    assert.equal(origenSinLead.leadsUnicos, 0);
+    assert.equal(origenSinLead.entradas, 0);
+    assert.equal(origenSinLead.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [
+      { moneda: "BOB", monto: 10, ventas: 1 },
+      { moneda: "USD", monto: 25, ventas: 1 },
+    ]);
+  } finally {
+    server.close();
+  }
+});
+
+test("el filtro de flujo no mezcla ventas de otra conexión", async () => {
+  state.lineas.push({ id: LINE_B, usuario_id: USER });
+  state.ventas = [
+    venta({ id: "venta-a", flujo_id: "flujo-a", conexion_whatsapp_id: LINE_A, valor: 10 }),
+    venta({ id: "venta-b", flujo_id: "flujo-a", conexion_whatsapp_id: LINE_B, valor: 30 }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, {
+      query: `${RANGO}&flujo_id=flujo-a&conexion_whatsapp_id=${LINE_A}`,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 10, ventas: 1 }]);
+  } finally {
+    server.close();
+  }
+});
+
+test("el filtro de flujo no incorpora conversiones sin anuncio válido", async () => {
+  state.ventas = [
+    venta({ id: "venta-ok", flujo_id: "flujo-a", valor: 10 }),
+    venta({
+      id: "venta-sin-anuncio",
+      flujo_id: "flujo-a",
+      source_type: null,
+      ctwa_ad_id: null,
+      estado: null,
+      valor: 99,
+    }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: `${RANGO}&flujo_id=flujo-a` });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 10, ventas: 1 }]);
+  } finally {
+    server.close();
+  }
+});
+
 test("el recuerdo de 60 segundos funciona con un periodo dinámico excedido", async () => {
   const now = new Date("2026-12-23T18:10:20.000Z");
   state.leads = many("lead-hoy", 10001, (row) =>
     lead({
       ...row,
-      created_at: new Date(Date.UTC(2026, 11, 23, 12, 0, Number(row.id.slice(-5)))).toISOString(),
+      evento_en: new Date(Date.UTC(2026, 11, 23, 12, 0, Number(row.id.slice(-5)))).toISOString(),
+      created_at: new Date(Date.UTC(2026, 11, 24, 12, 0, Number(row.id.slice(-5)))).toISOString(),
     })
   );
   state.ventas = [];
@@ -614,4 +858,91 @@ test("el recuerdo de 60 segundos funciona con un periodo dinámico excedido", as
     (error) => error.status === 422 && error.code === "VENTAS_ANUNCIOS_LIMIT"
   );
   assert.equal(calls.length, consultas);
+});
+
+test("el periodo de leads usa evento_en y no created_at", async () => {
+  state.leads = [
+    lead({
+      id: "lead-evento-dentro",
+      evento_en: "2026-11-02T12:00:00.000Z",
+      created_at: "2026-10-01T12:00:00.000Z",
+    }),
+    lead({
+      id: "lead-created-dentro",
+      cliente_numero: "59170000002",
+      ctwa_ad_id: "ad-fuera",
+      evento_en: "2026-10-15T12:00:00.000Z",
+      created_at: "2026-11-03T12:00:00.000Z",
+    }),
+    lead({
+      id: "lead-sin-evento",
+      cliente_numero: "59170000003",
+      ctwa_ad_id: "ad-sin-fecha",
+      evento_en: null,
+      created_at: "2026-11-03T12:00:00.000Z",
+    }),
+  ];
+  state.ventas = [
+    venta({
+      id: "venta-periodo",
+      conversion_creado_en: "2026-11-04T13:00:00.000Z",
+      valor: 40,
+    }),
+    venta({
+      id: "venta-fuera",
+      conversion_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      conversion_creado_en: "2026-10-20T13:00:00.000Z",
+      valor: 99,
+    }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.leadsUnicos, 1);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 40, ventas: 1 }]);
+    assert.equal(res.body.origenes.some((item) => item.origenId === "ad-origen-1"), true);
+    assert.equal(res.body.origenes.some((item) => item.origenId === "ad-fuera"), false);
+    assert.equal(
+      calls.some((call) => decodeURIComponent(call.url).includes("macbot_ctwa_leads") && call.url.includes("created_at=")),
+      false
+    );
+    assert.equal(
+      calls.some((call) => call.url.includes("macbot_venta_atribuciones") && call.url.includes("conversion_creado_en=gte.")),
+      true
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("la paginación de leads usa evento_en e id", async () => {
+  state.leads = many("lead", 1001, (row) =>
+    lead({
+      ...row,
+      cliente_numero: `5917${row.id.slice(-5)}`,
+    })
+  );
+  state.ventas = [];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.leadsUnicos, 1001);
+    const cursores = calls
+      .map((call) => decodeURIComponent(call.url))
+      .filter((url) => url.includes("/macbot_ctwa_leads") && url.includes("or=("));
+    assert.equal(cursores.length > 0, true);
+    assert.equal(
+      cursores.every((url) => url.includes("or=(evento_en.gt.") && url.includes("id.gt.")),
+      true
+    );
+    assert.equal(
+      calls.some((call) => decodeURIComponent(call.url).includes("select=id,evento_en")),
+      true
+    );
+  } finally {
+    server.close();
+  }
 });

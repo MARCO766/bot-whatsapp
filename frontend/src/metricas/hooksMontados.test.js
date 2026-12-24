@@ -97,7 +97,7 @@ function instalarFetch() {
       return respuestaJson({
         ok: true,
         leidoEn: red.ventasLeidoEn,
-        avisoOrigen: "Las ventas del periodo aún no están atribuidas a un origen.",
+        avisoOrigen: "Este panel cuenta solo leads de anuncios de Meta con ctwa_ad_id válido y las ventas atribuidas a esos anuncios.",
         kpis: { leadsUnicos: 2, ventas: 1, ingresosPorMoneda: [] },
         origenes: [],
       });
@@ -1472,6 +1472,56 @@ test("periodo 5. Ventas por Anuncios respeta los filtros aplicados al cambiar el
     await esperar(() => contar("/api/metricas/ventas-anuncios") === 3, "Actualizar no aplicó la línea en ventas");
     assert.equal(urls("/api/metricas/ventas-anuncios").at(-1).includes("conexion_whatsapp_id="), false);
     assert.equal(urls("/api/metricas/ventas-anuncios").at(-1).includes("periodo=ayer"), true);
+  } finally {
+    await vista.desmontar();
+  }
+});
+
+test("Actualizar envía flujo_id a Ventas por Anuncios y muestra el aviso de leads", async () => {
+  const vista = await montarMetricas();
+  try {
+    await esperarMetricasListas(vista);
+    await act(async () => {
+      buscarBoton(vista.contenedor, "Línea Uno").click();
+    });
+    await act(async () => {
+      buscarBoton(vista.contenedor, "Actualizar").click();
+    });
+    await esperar(
+      () => textoDe(vista.contenedor).includes("Última consulta exitosa: Hoy · Línea Uno"),
+      "no aplicó la línea"
+    );
+    await act(async () => {
+      buscarBoton(vista.contenedor, "Ventas por anuncios").click();
+    });
+    await esperar(() => contar("/api/metricas/ventas-anuncios") === 1, "abrir no consultó ventas");
+    assert.equal(urls("/api/metricas/ventas-anuncios").at(-1).includes("flujo_id="), false);
+    assert.equal(textoDe(vista.contenedor).includes("aún no están atribuidas"), false);
+
+    await act(async () => {
+      buscarBoton(vista.contenedor, "Todos los flujos").click();
+    });
+    await act(async () => {
+      buscarBoton(vista.contenedor, "Campaña Nueve").click();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(contar("/api/metricas/ventas-anuncios"), 1);
+    assert.equal(
+      textoDe(vista.contenedor).includes("Las ventas atribuidas corresponden al flujo seleccionado"),
+      true
+    );
+    assert.equal(
+      textoDe(vista.contenedor).includes("Los leads publicitarios corresponden a toda la conexión WhatsApp"),
+      true
+    );
+
+    await act(async () => {
+      buscarBoton(vista.contenedor, "Actualizar").click();
+    });
+    await esperar(() => contar("/api/metricas/ventas-anuncios") === 2, "Actualizar no consultó ventas");
+    const ultima = urlDecodificada(urls("/api/metricas/ventas-anuncios").at(-1));
+    assert.equal(ultima.includes("flujo_id=flujo-9"), true);
+    assert.equal(ultima.includes("conexion_whatsapp_id=linea-1"), true);
   } finally {
     await vista.desmontar();
   }

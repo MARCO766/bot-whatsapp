@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildMetricasCacheKey } from "../metricasQueryCache.js";
 import {
-  ATRIBUCION_PENDIENTE,
+  AVISO_FLUJO,
   AVISO_ORIGEN,
   CACHE_SECTION,
   CACHE_TTL_MS,
@@ -12,7 +12,7 @@ import {
   validarRespuestaVentasAnuncios,
 } from "./vista.js";
 
-const ORIGEN_PUBLICACION = "120363999888777";
+const ORIGEN_ANUNCIO = "ad-120363999888777";
 
 function respuesta(overrides = {}) {
   return {
@@ -25,11 +25,10 @@ function respuesta(overrides = {}) {
     },
     origenes: [
       {
-        origenId: ORIGEN_PUBLICACION,
+        origenId: ORIGEN_ANUNCIO,
         leadsUnicos: 1,
         entradas: 2,
-        ventas: null,
-        atribucion: ATRIBUCION_PENDIENTE,
+        ventas: 2,
       },
     ],
     sinLinea: null,
@@ -57,7 +56,7 @@ test("la vigencia de 15 minutos ya no decide una lectura nueva", async () => {
   });
 });
 
-test("la clave de caché separa la sección y no depende del flujo", () => {
+test("la clave de caché separa la sección y distingue el flujo", () => {
   const base = {
     usuarioId: "u1",
     periodo: "hoy",
@@ -67,12 +66,14 @@ test("la clave de caché separa la sección y no depende del flujo", () => {
     section: CACHE_SECTION,
   };
   const sinFlujo = buildMetricasCacheKey({ ...base, flujoId: null });
-  const otroFlujo = buildMetricasCacheKey({ ...base, flujoId: null });
+  const flujoA = buildMetricasCacheKey({ ...base, flujoId: "flujo-a" });
+  const flujoB = buildMetricasCacheKey({ ...base, flujoId: "flujo-b" });
   const revenue = buildMetricasCacheKey({ ...base, flujoId: null, section: "revenue" });
-  assert.equal(sinFlujo, otroFlujo);
+  assert.notEqual(sinFlujo, flujoA);
+  assert.notEqual(flujoA, flujoB);
   assert.notEqual(sinFlujo, revenue);
-  assert.equal(JSON.parse(sinFlujo).section, "ventasAnuncios");
-  assert.equal(JSON.parse(sinFlujo).flujoId, null);
+  assert.equal(JSON.parse(flujoA).section, "ventasAnuncios");
+  assert.equal(JSON.parse(flujoA).flujoId, "flujo-a");
 });
 
 test("la tabla pagina de a 20 y conserva el ID de origen", () => {
@@ -87,30 +88,36 @@ test("la tabla pagina de a 20 y conserva el ID de origen", () => {
   assert.equal(primera.totalPages, 2);
 });
 
-test("un source_id numérico se acepta como ID de origen y no como anuncio confirmado", () => {
+test("un ctwa_ad_id de anuncio se acepta con sus ventas atribuidas", () => {
   const data = validarRespuestaVentasAnuncios(respuesta());
-  assert.equal(data.origenes[0].origenId, ORIGEN_PUBLICACION);
-  assert.equal(data.origenes[0].ventas, null);
-  assert.equal(data.avisoOrigen.includes("anuncio o una publicación"), true);
-  assert.equal(JSON.stringify(data).includes("Anuncio confirmado"), false);
+  assert.equal(data.origenes[0].origenId, ORIGEN_ANUNCIO);
+  assert.equal(data.origenes[0].ventas, 2);
+  assert.equal(data.avisoOrigen.includes("ctwa_ad_id válido"), true);
+  assert.equal(JSON.stringify(data).includes("Pendiente de atribución"), false);
+  assert.equal(JSON.stringify(data).includes("aún no están atribuidas"), false);
 });
 
-test("rechaza una respuesta que atribuye ventas antes de tiempo", () => {
+test("el aviso de flujo distingue ventas del flujo y leads de toda la conexión", () => {
+  assert.equal(AVISO_FLUJO.includes("flujo seleccionado"), true);
+  assert.equal(AVISO_FLUJO.includes("toda la conexión WhatsApp"), true);
+  assert.equal(AVISO_FLUJO.includes("no guarda el flujo"), true);
+});
+
+test("rechaza una respuesta que deja las ventas del origen sin contar", () => {
   assert.throws(
     () =>
       validarRespuestaVentasAnuncios(
         respuesta({
           origenes: [
             {
-              origenId: ORIGEN_PUBLICACION,
+              origenId: ORIGEN_ANUNCIO,
               leadsUnicos: 1,
               entradas: 1,
-              ventas: 3,
-              atribucion: ATRIBUCION_PENDIENTE,
+              ventas: null,
             },
           ],
         })
       ),
-    /atribuidas/
+    /no es válida/
   );
 });
