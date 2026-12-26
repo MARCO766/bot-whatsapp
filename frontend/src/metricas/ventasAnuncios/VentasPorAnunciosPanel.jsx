@@ -21,9 +21,13 @@ import {
 } from "../cargaManual";
 import { VentasAnunciosApiError, fetchVentasPorAnuncios } from "./api";
 import {
+  AVISO_AGRUPACION,
+  AVISO_AGRUPACION_ERROR,
   AVISO_FLUJO,
   AVISO_ORIGEN,
   CACHE_SECTION,
+  INDICACION_COMPARTIDO,
+  gruposDeRespuesta,
   paginarOrigenes,
 } from "./vista.js";
 
@@ -71,7 +75,8 @@ export default function VentasPorAnunciosPanel({
   const [data, setData] = useState(null);
   const [dataKey, setDataKey] = useState(null);
   const [fetchedAt, setFetchedAt] = useState(null);
-  const [page, setPage] = useState(1);
+  const [gruposAbiertos, setGruposAbiertos] = useState(() => new Set());
+  const [paginasGrupo, setPaginasGrupo] = useState({});
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState(null);
@@ -149,7 +154,9 @@ export default function VentasPorAnunciosPanel({
     setData(next);
     setDataKey(key);
     setFetchedAt(at || Date.now());
-    setPage(1);
+    setPaginasGrupo({});
+    const grupos = gruposDeRespuesta(next);
+    setGruposAbiertos(grupos.length === 1 ? new Set([grupos[0].id]) : new Set());
     setError(null);
   }, []);
 
@@ -298,8 +305,17 @@ export default function VentasPorAnunciosPanel({
   }, [filtersReady, usuarioId, applyData, firmaTemporal]);
 
   const visible = data;
-  const tabla = paginarOrigenes(visible?.origenes || [], page);
+  const grupos = gruposDeRespuesta(visible);
   const hora = horaLectura(visible?.leidoEn) || (fetchedAt ? horaLectura(new Date(fetchedAt).toISOString()) : "");
+
+  function alternarGrupo(grupoId) {
+    setGruposAbiertos((actual) => {
+      const siguiente = new Set(actual);
+      if (siguiente.has(grupoId)) siguiente.delete(grupoId);
+      else siguiente.add(grupoId);
+      return siguiente;
+    });
+  }
   const avisoRecarga = visible && error && !loading && !updating ? error : null;
   const flujoSeleccionado = String(flujoId || "").trim();
   const flujoDeDatos = filtrosPendientes
@@ -433,40 +449,130 @@ export default function VentasPorAnunciosPanel({
                 Si un anuncio tiene ventas atribuidas y no tiene leads en este periodo, igual aparece
                 en la tabla con 0 leads y 0 entradas. Esas ventas siguen en los totales.
               </p>
+              <p>
+                {visible.agrupacionDisponible === false
+                  ? visible.avisoAgrupacion || AVISO_AGRUPACION_ERROR
+                  : visible.avisoAgrupacion || AVISO_AGRUPACION}
+              </p>
             </div>
-            <div className="ventasAnunciosTableWrap">
-              <table className="ventasAnunciosTable">
-                <thead>
-                  <tr>
-                    <th scope="col">ID de origen</th>
-                    <th scope="col">Leads únicos</th>
-                    <th scope="col">Entradas</th>
-                    <th scope="col">Ventas</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tabla.rows.length === 0 ? (
-                    <tr>
-                      <td colSpan={4}>
-                        <div className="ventasAnunciosEmpty">
-                          <strong>Sin orígenes en este periodo</strong>
-                          <p>No hay leads de anuncios ni ventas atribuidas para los filtros actuales.</p>
+            {grupos.length === 0 ? (
+              <div className="ventasAnunciosEmpty">
+                <strong>Sin orígenes en este periodo</strong>
+                <p>No hay leads de anuncios ni ventas atribuidas para los filtros actuales.</p>
+              </div>
+            ) : (
+              <div className="ventasAnunciosAccordion">
+                {grupos.map((grupo) => {
+                  const abierto = gruposAbiertos.has(grupo.id);
+                  const tabla = paginarOrigenes(grupo.origenes, paginasGrupo[grupo.id] || 1);
+                  const cantidad =
+                    grupo.tipo === "flujo"
+                      ? grupo.anunciosConfigurados
+                      : grupo.origenes.length;
+                  const etiquetaCantidad =
+                    grupo.tipo === "flujo"
+                      ? cantidad === 1
+                        ? "1 anuncio configurado"
+                        : `${formatNum(cantidad)} anuncios configurados`
+                      : cantidad === 1
+                        ? "1 anuncio"
+                        : `${formatNum(cantidad)} anuncios`;
+                  return (
+                    <section key={grupo.id} className="ventasAnunciosGrupo">
+                      <button
+                        type="button"
+                        className="ventasAnunciosGrupoToggle"
+                        aria-expanded={abierto}
+                        onClick={() => alternarGrupo(grupo.id)}
+                      >
+                        <span>
+                          <strong>{grupo.nombre}</strong>
+                          <small>{etiquetaCantidad}</small>
+                        </span>
+                        <span aria-hidden="true">{abierto ? "▾" : "▸"}</span>
+                      </button>
+                      {abierto ? (
+                        <div className="ventasAnunciosGrupoBody">
+                          <div className="ventasAnunciosTableWrap">
+                            <table className="ventasAnunciosTable">
+                              <thead>
+                                <tr>
+                                  <th scope="col">ID de anuncio</th>
+                                  <th scope="col">Leads únicos</th>
+                                  <th scope="col">Entradas</th>
+                                  <th scope="col">Ventas</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {tabla.rows.length === 0 ? (
+                                  <tr>
+                                    <td colSpan={4}>
+                                      <div className="ventasAnunciosEmpty">
+                                        <strong>Sin anuncios en este periodo</strong>
+                                        <p>Este grupo no tiene leads ni ventas atribuidas para los filtros actuales.</p>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ) : (
+                                  tabla.rows.map((origen) => (
+                                    <tr key={origen.origenId}>
+                                      <td>
+                                        {origen.origenId}
+                                        {origen.compartidoConOtrosFlujos ? (
+                                          <small className="ventasAnunciosCompartido">
+                                            {INDICACION_COMPARTIDO}
+                                          </small>
+                                        ) : null}
+                                      </td>
+                                      <td>{formatNum(origen.leadsUnicos)}</td>
+                                      <td>{formatNum(origen.entradas)}</td>
+                                      <td>{formatNum(origen.ventas)}</td>
+                                    </tr>
+                                  ))
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                          {tabla.totalPages > 1 ? (
+                            <div className="ventasAnunciosPager">
+                              <button
+                                type="button"
+                                className="refreshBtn"
+                                disabled={tabla.page <= 1}
+                                onClick={() =>
+                                  setPaginasGrupo((actual) => ({
+                                    ...actual,
+                                    [grupo.id]: tabla.page - 1,
+                                  }))
+                                }
+                              >
+                                Anterior
+                              </button>
+                              <span>
+                                Página {tabla.page} de {tabla.totalPages}
+                              </span>
+                              <button
+                                type="button"
+                                className="refreshBtn"
+                                disabled={tabla.page >= tabla.totalPages}
+                                onClick={() =>
+                                  setPaginasGrupo((actual) => ({
+                                    ...actual,
+                                    [grupo.id]: tabla.page + 1,
+                                  }))
+                                }
+                              >
+                                Siguiente
+                              </button>
+                            </div>
+                          ) : null}
                         </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    tabla.rows.map((origen) => (
-                      <tr key={origen.origenId}>
-                        <td>{origen.origenId}</td>
-                        <td>{formatNum(origen.leadsUnicos)}</td>
-                        <td>{formatNum(origen.entradas)}</td>
-                        <td>{formatNum(origen.ventas)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                      ) : null}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
             {visible.origenesOmitidos > 0 ? (
               <p className="ventasAnunciosAvisoSecundario">
                 Se muestran {formatNum(visible.origenes.length)} de {formatNum(visible.origenesTotal)}{" "}
@@ -480,29 +586,6 @@ export default function VentasPorAnunciosPanel({
                   Hay {formatNum(visible.ventasFueraDeTabla)} ventas atribuidas cuyo anuncio no entra
                   en las filas mostradas. Siguen incluidas en los totales de ventas e ingresos.
                 </p>
-              </div>
-            ) : null}
-            {tabla.totalPages > 1 ? (
-              <div className="ventasAnunciosPager">
-                <button
-                  type="button"
-                  className="refreshBtn"
-                  disabled={tabla.page <= 1}
-                  onClick={() => setPage(tabla.page - 1)}
-                >
-                  Anterior
-                </button>
-                <span>
-                  Página {tabla.page} de {tabla.totalPages}
-                </span>
-                <button
-                  type="button"
-                  className="refreshBtn"
-                  disabled={tabla.page >= tabla.totalPages}
-                  onClick={() => setPage(tabla.page + 1)}
-                >
-                  Siguiente
-                </button>
               </div>
             ) : null}
           </div>

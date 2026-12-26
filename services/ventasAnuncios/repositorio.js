@@ -12,7 +12,7 @@ const REQUEST_TIMEOUT_MS = 8000;
 const REPORT_TIMEOUT_MS = 45000;
 const MAX_CONCURRENT_QUERIES = 2;
 const MAX_CONCURRENT_REPORTS = 5;
-const MAX_REQUESTS_PER_REPORT = 45;
+const MAX_REQUESTS_PER_REPORT = 46;
 const OVER_LIMIT_TTL_MS = 60000;
 
 const estado = {
@@ -343,6 +343,65 @@ async function validarLinea({ usuarioId, conexionWhatsappId, deps, report }) {
   }
 }
 
+function cursorFlujos(cursor) {
+  if (!cursor) return "";
+  return `&id=gt.${encodeFilter(cursor)}`;
+}
+
+async function leerConfiguracionFlujos({ usuarioId, conexionWhatsappId, deps, report }) {
+  const { url } = supabaseConfig(deps);
+  const filas = [];
+  const ids = new Set();
+  let cursor = null;
+  let paginas = 0;
+
+  while (paginas < MAX_PAGES) {
+    const query =
+      `${url}/rest/v1/flujos_builder` +
+      `?select=${encodeFilter("id,nombre,conexion_whatsapp_id,meta_ads:data->macbot_meta->meta_ads")}` +
+      `&usuario_id=eq.${encodeFilter(usuarioId)}` +
+      conexionFilter(conexionWhatsappId) +
+      cursorFlujos(cursor) +
+      `&order=id.asc` +
+      `&limit=${PAGE_SIZE}`;
+    const lote = await getJson(query, deps, report);
+    paginas += 1;
+    for (const row of lote) {
+      const id = String(row?.id || "").trim();
+      if (!id) {
+        throw httpError("Una fila de flujo llegó sin identificador", 503, "VENTAS_ANUNCIOS_READ");
+      }
+      if (ids.has(id)) {
+        throw httpError("Los datos cambiaron durante la lectura. Vuelve a intentarlo.", 503, "VENTAS_ANUNCIOS_CHANGED");
+      }
+      ids.add(id);
+      filas.push(row);
+      cursor = id;
+    }
+    if (lote.length < PAGE_SIZE) return filas;
+  }
+
+  const siguientes = await getJson(
+    `${url}/rest/v1/flujos_builder` +
+      `?select=${encodeFilter("id")}` +
+      `&usuario_id=eq.${encodeFilter(usuarioId)}` +
+      conexionFilter(conexionWhatsappId) +
+      cursorFlujos(cursor) +
+      `&order=id.asc` +
+      `&limit=1`,
+    deps,
+    report
+  );
+  if (siguientes.length) {
+    throw httpError(
+      "No se pudo cargar la agrupación de flujos",
+      503,
+      "VENTAS_ANUNCIOS_FLUJOS_LIMIT"
+    );
+  }
+  return filas;
+}
+
 function claveInforme({ usuarioId, periodo, desde, hasta, conexionWhatsappId, flujoId }) {
   return JSON.stringify([
     usuarioId,
@@ -424,21 +483,29 @@ async function leerInforme(params, deps = {}) {
             "&estado=eq.atribuida&source_type=eq.ad&ctwa_ad_id=not.is.null" +
             flujoFilter(params.flujoId),
         }),
+        leerConfiguracionFlujos({
+          usuarioId,
+          conexionWhatsappId: params.conexionWhatsappId || null,
+          deps,
+          report,
+        }),
       ]);
-      const fallo = lecturas.find((item) => item.status === "rejected");
-      if (fallo) {
-        report.corte = fallo.reason;
-        throw fallo.reason;
+      const falloPrincipal = [lecturas[0], lecturas[1]].find((item) => item.status === "rejected");
+      if (falloPrincipal) {
+        report.corte = falloPrincipal.reason;
+        throw falloPrincipal.reason;
       }
       const leads = lecturas[0].value;
       const ventas = lecturas[1].value;
+      const agrupacionDisponible = lecturas[2].status === "fulfilled";
+      const flujos = agrupacionDisponible ? lecturas[2].value : [];
       await validarLinea({
         usuarioId,
         conexionWhatsappId: params.conexionWhatsappId || null,
         deps,
         report,
       });
-      return { leads, ventas, requests: report.requests };
+      return { leads, ventas, flujos, agrupacionDisponible, requests: report.requests };
     } catch (error) {
       report.corte = error;
       if (error?.code === "VENTAS_ANUNCIOS_LIMIT") {
@@ -478,6 +545,7 @@ module.exports = {
   MAX_CONCURRENT_QUERIES,
   MAX_CONCURRENT_REPORTS,
   leerInforme,
+  leerConfiguracionFlujos,
   resetEstadoParaTests,
   maxActivasObservado,
 };

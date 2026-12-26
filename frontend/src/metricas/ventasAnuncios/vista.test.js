@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildMetricasCacheKey } from "../metricasQueryCache.js";
 import {
+  AVISO_AGRUPACION,
   AVISO_FLUJO,
   AVISO_ORIGEN,
   CACHE_SECTION,
   CACHE_TTL_MS,
   cacheUsable,
   cacheVigente,
+  gruposDeRespuesta,
   paginarOrigenes,
   validarRespuestaVentasAnuncios,
 } from "./vista.js";
@@ -101,6 +103,72 @@ test("el aviso de flujo distingue ventas del flujo y leads de toda la conexión"
   assert.equal(AVISO_FLUJO.includes("flujo seleccionado"), true);
   assert.equal(AVISO_FLUJO.includes("toda la conexión WhatsApp"), true);
   assert.equal(AVISO_FLUJO.includes("no guarda el flujo"), true);
+});
+
+test("acepta grupos de flujo y conserva las métricas de cada anuncio", () => {
+  const data = validarRespuestaVentasAnuncios(
+    respuesta({
+      grupos: [
+        {
+          id: "flujo-resina",
+          tipo: "flujo",
+          flujoId: "flujo-resina",
+          nombre: "RESINA LIBROS - copia",
+          anunciosConfigurados: 3,
+          origenes: [
+            {
+              origenId: ORIGEN_ANUNCIO,
+              leadsUnicos: 1,
+              entradas: 2,
+              ventas: 2,
+            },
+          ],
+        },
+      ],
+    })
+  );
+  assert.equal(data.grupos[0].nombre, "RESINA LIBROS - copia");
+  assert.equal(data.grupos[0].origenes[0].ventas, 2);
+  assert.equal(AVISO_AGRUPACION.includes("configuración actual"), true);
+});
+
+test("si la respuesta no trae grupos, todos los orígenes quedan sin flujo asignado", () => {
+  const grupos = gruposDeRespuesta(respuesta());
+  assert.equal(grupos.length, 1);
+  assert.equal(grupos[0].nombre, "Sin flujo asignado");
+  assert.equal(grupos[0].origenes[0].origenId, ORIGEN_ANUNCIO);
+});
+
+test("si falla la agrupación, se conservan los orígenes originales", () => {
+  const grupos = gruposDeRespuesta(
+    respuesta({
+      agrupacionDisponible: false,
+      grupos: [],
+    })
+  );
+  assert.equal(grupos.length, 1);
+  assert.equal(grupos[0].nombre, "Orígenes del periodo");
+  assert.equal(grupos[0].origenes[0].origenId, ORIGEN_ANUNCIO);
+  assert.equal(grupos[0].origenes[0].ventas, 2);
+});
+
+test("los grupos sin orígenes no se muestran", () => {
+  const grupos = gruposDeRespuesta(
+    respuesta({
+      origenes: [],
+      grupos: [
+        {
+          id: "flujo-resina",
+          tipo: "flujo",
+          flujoId: "flujo-resina",
+          nombre: "RESINA LIBROS - copia",
+          anunciosConfigurados: 3,
+          origenes: [],
+        },
+      ],
+    })
+  );
+  assert.equal(grupos.length, 0);
 });
 
 test("rechaza una respuesta que deja las ventas del origen sin contar", () => {

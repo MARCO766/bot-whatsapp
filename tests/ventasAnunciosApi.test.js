@@ -35,6 +35,7 @@ const calls = [];
 const state = {
   leads: [],
   ventas: [],
+  flujos: [],
   lineas: [{ id: LINE_A, usuario_id: USER }],
   delayMs: 0,
   failUrl: null,
@@ -75,6 +76,17 @@ function venta(overrides = {}) {
     flujo_id: "flujo-a",
     ...overrides,
     conversion_creado_en: overrides.conversion_creado_en || overrides.creado_en || creado,
+  };
+}
+
+function flujo(overrides = {}) {
+  return {
+    id: "flujo-a",
+    nombre: "RESINA LIBROS - copia",
+    usuario_id: USER,
+    conexion_whatsapp_id: LINE_A,
+    meta_ads: { ad_ids: ["120253712983970116"] },
+    ...overrides,
   };
 }
 
@@ -194,6 +206,23 @@ async function fakeGet(url, config = {}) {
       const id = eqValue(params, "id");
       const usuario = eqValue(params, "usuario_id");
       rows = state.lineas.filter((row) => row.id === id && row.usuario_id === usuario);
+    } else if (table === "flujos_builder") {
+      const usuario = eqValue(params, "usuario_id");
+      const conexion = eqValue(params, "conexion_whatsapp_id");
+      const despues = (() => {
+        const raw = params.get("id");
+        if (!raw || !raw.startsWith("gt.")) return null;
+        return raw.slice(3);
+      })();
+      rows = state.flujos
+        .filter((row) => {
+          if (usuario && row.usuario_id !== usuario) return false;
+          if (conexion && row.conexion_whatsapp_id !== conexion) return false;
+          if (despues && String(row.id) <= String(despues)) return false;
+          return true;
+        })
+        .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      return { data: rows.slice(0, limit) };
     } else {
       throw new Error(`tabla no simulada: ${table}`);
     }
@@ -242,6 +271,7 @@ test.beforeEach(() => {
   calls.length = 0;
   state.leads = [lead()];
   state.ventas = [venta()];
+  state.flujos = [];
   state.lineas = [
     { id: LINE_A, usuario_id: USER },
     { id: LINE_B, usuario_id: OTHER },
@@ -385,11 +415,11 @@ async function informeConFilas(count, { linea = false } = {}) {
 
 test("límites 999, 1000, 1001, 9999 y 10000 con línea", async () => {
   const casos = [
-    [999, 5],
-    [1000, 9],
-    [1001, 13],
-    [9999, 45],
-    [10000, 45],
+    [999, 6],
+    [1000, 10],
+    [1001, 14],
+    [9999, 46],
+    [10000, 46],
   ];
   for (const [count, expected] of casos) {
     resetEstadoParaTests();
@@ -450,7 +480,7 @@ test("dos informes iguales en vuelo comparten la lectura", async () => {
     ]);
     assert.equal(a.status, 200);
     assert.equal(b.status, 200);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
   } finally {
     server.close();
   }
@@ -557,7 +587,7 @@ test("dos peticiones dinámicas de la misma ventana comparten lectura y límites
   assert.equal(a.rango.hasta, ventana);
   assert.equal(b.rango.hasta, ventana);
   assert.equal(a.rango.desde, b.rango.desde);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   const limites = limitesConsultados();
   assert.deepEqual(limites.hasta, [ventana]);
   assert.equal(limites.desde.length, 1);
@@ -588,7 +618,7 @@ test("dos usuarios distintos no comparten el informe", async () => {
     computeVentasAnuncios(USER, { periodo: "hoy" }, depsInforme(now)),
     computeVentasAnuncios(OTHER, { periodo: "hoy" }, depsInforme(now)),
   ]);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   assert.equal(calls.some((call) => call.url.includes(`usuario_id=eq.${USER}`)), true);
   assert.equal(calls.some((call) => call.url.includes(`usuario_id=eq.${OTHER}`)), true);
 });
@@ -646,7 +676,7 @@ test("rangos personalizados distintos no se mezclan y conservan su precisión", 
   ]);
   assert.equal(a.rango.hasta, "2026-11-08T03:59:59.999Z");
   assert.equal(b.rango.hasta, "2026-11-08T03:59:59.998Z");
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   const limites = limitesConsultados();
   assert.equal(limites.hasta.includes("2026-11-08T03:59:59.999Z"), true);
   assert.equal(limites.hasta.includes("2026-11-08T03:59:59.998Z"), true);
@@ -941,6 +971,323 @@ test("la paginación de leads usa evento_en e id", async () => {
     assert.equal(
       calls.some((call) => decodeURIComponent(call.url).includes("select=id,evento_en")),
       true
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("agrupa los anuncios con la configuración actual y conserva los KPIs", async () => {
+  state.flujos = [
+    flujo({
+      id: "flujo-resina",
+      meta_ads: {
+        ad_ids: ["120253712983970116", "120253712969200116", "120253712983960116"],
+      },
+    }),
+    flujo({
+      id: "flujo-otro",
+      nombre: "Otro flujo",
+      meta_ads: { ad_ids: ["120200000000000001"] },
+    }),
+    flujo({
+      id: "flujo-vacio",
+      nombre: "Flujo sin anuncios",
+      meta_ads: { ad_ids: [] },
+    }),
+  ];
+  state.leads = [
+    lead({ id: "l1", ctwa_ad_id: "120253712983970116" }),
+    lead({ id: "l2", cliente_numero: "59170000002", ctwa_ad_id: "120253712969200116" }),
+    lead({ id: "l3", cliente_numero: "59170000003", ctwa_ad_id: "120200000000000001" }),
+    lead({ id: "l4", cliente_numero: "59170000004", ctwa_ad_id: "120299999999999999" }),
+  ];
+  state.ventas = [
+    venta({ id: "v1", ctwa_ad_id: "120253712983970116", flujo_id: "flujo-resina", valor: 10 }),
+    venta({
+      id: "v2",
+      conversion_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      ctwa_ad_id: "120200000000000001",
+      flujo_id: "flujo-otro",
+      valor: 20,
+    }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.leadsUnicos, 4);
+    assert.equal(res.body.kpis.ventas, 2);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 30, ventas: 2 }]);
+    const resina = res.body.grupos.find((grupo) => grupo.flujoId === "flujo-resina");
+    const otro = res.body.grupos.find((grupo) => grupo.flujoId === "flujo-otro");
+    const sinFlujo = res.body.grupos.find((grupo) => grupo.tipo === "sin_flujo");
+    assert.equal(resina.nombre, "RESINA LIBROS - copia");
+    assert.equal(resina.anunciosConfigurados, 3);
+    assert.deepEqual(
+      resina.origenes.map((item) => item.origenId).sort(),
+      ["120253712969200116", "120253712983970116"]
+    );
+    assert.equal(otro.origenes[0].origenId, "120200000000000001");
+    assert.equal(sinFlujo.origenes[0].origenId, "120299999999999999");
+    assert.equal(res.body.grupos.some((grupo) => grupo.flujoId === "flujo-vacio"), false);
+    const ids = res.body.grupos.flatMap((grupo) => grupo.origenes.map((item) => item.origenId));
+    assert.equal(ids.length, new Set(ids).size);
+    assert.equal(
+      calls.some((call) => decodeURIComponent(call.url).includes("/flujos_builder")),
+      true
+    );
+    assert.equal(
+      calls.some((call) => call.url.includes("/crm_conversiones")),
+      false
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("un anuncio repetido en dos flujos queda una sola vez en el grupo compartido", async () => {
+  state.flujos = [
+    flujo({ id: "flujo-a", nombre: "Flujo A", meta_ads: { ad_ids: ["120211111111111111"] } }),
+    flujo({ id: "flujo-b", nombre: "Flujo B", meta_ads: { ad_ids: ["120211111111111111"] } }),
+  ];
+  state.leads = [lead({ ctwa_ad_id: "120211111111111111" })];
+  state.ventas = [venta({ ctwa_ad_id: "120211111111111111", flujo_id: "flujo-a", valor: 40 })];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.leadsUnicos, 1);
+    assert.equal(res.body.kpis.ventas, 1);
+    const varios = res.body.grupos.find((grupo) => grupo.tipo === "varios_flujos");
+    assert.equal(varios.origenes.length, 1);
+    assert.equal(varios.origenes[0].leadsUnicos, 1);
+    assert.equal(varios.origenes[0].ventas, 1);
+    assert.equal(
+      res.body.grupos.some((grupo) => grupo.tipo === "flujo"),
+      false
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("el filtro de flujo muestra solo ese grupo y no cambia los KPIs de leads", async () => {
+  state.flujos = [
+    flujo({
+      id: "flujo-a",
+      nombre: "Flujo A",
+      meta_ads: { ad_ids: ["120211111111111111"] },
+    }),
+    flujo({
+      id: "flujo-b",
+      nombre: "Flujo B",
+      meta_ads: { ad_ids: ["120222222222222222"] },
+    }),
+  ];
+  state.leads = [
+    lead({ id: "la", ctwa_ad_id: "120211111111111111" }),
+    lead({ id: "lb", cliente_numero: "59170000002", ctwa_ad_id: "120222222222222222" }),
+  ];
+  state.ventas = [
+    venta({ id: "va", ctwa_ad_id: "120211111111111111", flujo_id: "flujo-a", valor: 10 }),
+    venta({
+      id: "vb",
+      conversion_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      ctwa_ad_id: "120222222222222222",
+      flujo_id: "flujo-b",
+      valor: 20,
+    }),
+  ];
+  const server = createServer();
+  try {
+    const todos = await request(server, { query: RANGO });
+    const soloA = await request(server, { query: `${RANGO}&flujo_id=flujo-a` });
+    assert.equal(todos.body.grupos.length, 2);
+    assert.equal(soloA.body.grupos.length, 1);
+    assert.equal(soloA.body.grupos[0].flujoId, "flujo-a");
+    assert.equal(soloA.body.grupos[0].origenes[0].origenId, "120211111111111111");
+    assert.equal(soloA.body.kpis.leadsUnicos, todos.body.kpis.leadsUnicos);
+    assert.equal(soloA.body.kpis.ventas, 1);
+    assert.equal(todos.body.kpis.ventas, 2);
+    assert.equal(soloA.body.origenes.length, todos.body.origenes.length);
+  } finally {
+    server.close();
+  }
+});
+
+test("un fallo de flujos_builder no pierde KPIs ni orígenes", async () => {
+  state.flujos = [
+    flujo({ id: "flujo-a", nombre: "Flujo A", meta_ads: { ad_ids: ["120211111111111111"] } }),
+  ];
+  state.leads = [lead({ ctwa_ad_id: "120211111111111111" })];
+  state.ventas = [venta({ ctwa_ad_id: "120211111111111111", flujo_id: "flujo-a", valor: 40 })];
+  state.failUrl = "flujos_builder";
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.agrupacionDisponible, false);
+    assert.match(res.body.avisoAgrupacion, /No se pudo cargar la agrupación/);
+    assert.equal(res.body.kpis.leadsUnicos, 1);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 40, ventas: 1 }]);
+    assert.equal(res.body.origenes.length, 1);
+    assert.equal(res.body.origenes[0].origenId, "120211111111111111");
+    assert.equal(res.body.origenes[0].leadsUnicos, 1);
+    assert.equal(res.body.origenes[0].entradas, 1);
+    assert.equal(res.body.origenes[0].ventas, 1);
+    assert.equal(res.body.grupos.length, 1);
+    assert.equal(res.body.grupos[0].origenes[0].origenId, "120211111111111111");
+    assert.equal(res.body.grupos[0].origenes[0].ventas, 1);
+  } finally {
+    server.close();
+  }
+});
+
+test("al filtrar un flujo, un anuncio compartido se muestra una sola vez", async () => {
+  state.flujos = [
+    flujo({
+      id: "flujo-a",
+      nombre: "Flujo A",
+      meta_ads: { ad_ids: ["120211111111111111", "120222222222222222"] },
+    }),
+    flujo({ id: "flujo-b", nombre: "Flujo B", meta_ads: { ad_ids: ["120211111111111111"] } }),
+  ];
+  state.leads = [
+    lead({ id: "l-compartido", ctwa_ad_id: "120211111111111111" }),
+    lead({ id: "l-exclusivo", cliente_numero: "59170000002", ctwa_ad_id: "120222222222222222" }),
+  ];
+  state.ventas = [
+    venta({ id: "v-compartido", ctwa_ad_id: "120211111111111111", flujo_id: "flujo-a", valor: 10 }),
+    venta({
+      id: "v-exclusivo",
+      conversion_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      ctwa_ad_id: "120222222222222222",
+      flujo_id: "flujo-a",
+      valor: 20,
+    }),
+  ];
+  const server = createServer();
+  try {
+    const todos = await request(server, { query: RANGO });
+    const soloA = await request(server, { query: `${RANGO}&flujo_id=flujo-a` });
+    assert.equal(soloA.status, 200);
+    assert.equal(soloA.body.kpis.leadsUnicos, todos.body.kpis.leadsUnicos);
+    assert.equal(soloA.body.kpis.ventas, 2);
+    assert.equal(soloA.body.grupos.length, 1);
+    assert.equal(soloA.body.grupos[0].flujoId, "flujo-a");
+    assert.equal(soloA.body.grupos[0].origenes.length, 2);
+    const compartido = soloA.body.grupos[0].origenes.find(
+      (item) => item.origenId === "120211111111111111"
+    );
+    const exclusivo = soloA.body.grupos[0].origenes.find(
+      (item) => item.origenId === "120222222222222222"
+    );
+    assert.equal(compartido.compartidoConOtrosFlujos, true);
+    assert.equal(compartido.ventas, 1);
+    assert.equal(exclusivo.compartidoConOtrosFlujos, undefined);
+    assert.equal(exclusivo.ventas, 1);
+    const ids = soloA.body.grupos.flatMap((grupo) => grupo.origenes.map((item) => item.origenId));
+    assert.equal(ids.length, new Set(ids).size);
+  } finally {
+    server.close();
+  }
+});
+
+test("un periodo sin orígenes no muestra acordeones vacíos", async () => {
+  state.leads = [];
+  state.ventas = [];
+  state.flujos = [
+    flujo({ id: "flujo-a", nombre: "Flujo A", meta_ads: { ad_ids: ["120211111111111111"] } }),
+    flujo({ id: "flujo-b", nombre: "Flujo B", meta_ads: { ad_ids: ["120222222222222222"] } }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.leadsUnicos, 0);
+    assert.equal(res.body.kpis.ventas, 0);
+    assert.deepEqual(res.body.origenes, []);
+    assert.deepEqual(res.body.grupos, []);
+  } finally {
+    server.close();
+  }
+});
+
+test("más de 1.000 flujos se paginan y no pierden la agrupación", async () => {
+  state.flujos = Array.from({ length: 1001 }, (_, index) =>
+    flujo({
+      id: `flujo-${String(index + 1).padStart(4, "0")}`,
+      nombre: `Flujo ${String(index + 1).padStart(4, "0")}`,
+      meta_ads: {
+        ad_ids: [index === 1000 ? "120288888888888888" : `1202${String(index + 1).padStart(14, "0")}`],
+      },
+    })
+  );
+  state.leads = [lead({ ctwa_ad_id: "120288888888888888" })];
+  state.ventas = [
+    venta({ ctwa_ad_id: "120288888888888888", flujo_id: "flujo-1001", valor: 15 }),
+  ];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: RANGO });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.leadsUnicos, 1);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.deepEqual(res.body.kpis.ingresosPorMoneda, [{ moneda: "BOB", monto: 15, ventas: 1 }]);
+    const grupo = res.body.grupos.find((item) => item.flujoId === "flujo-1001");
+    assert.equal(grupo.origenes[0].origenId, "120288888888888888");
+    assert.equal(res.body.grupos.some((item) => item.tipo === "sin_flujo"), false);
+    const consultasFlujos = calls.filter((call) => call.url.includes("/flujos_builder"));
+    assert.equal(consultasFlujos.length, 2);
+    assert.equal(
+      consultasFlujos.every((call) => call.url.includes(`usuario_id=eq.${USER}`)),
+      true
+    );
+    assert.equal(
+      consultasFlujos.some((call) => decodeURIComponent(call.url).includes("id=gt.")),
+      true
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("la agrupación aísla los flujos por usuario de sesión", async () => {
+  state.flujos = [
+    flujo({
+      id: "flujo-propio",
+      nombre: "Propio",
+      usuario_id: USER,
+      meta_ads: { ad_ids: ["120211111111111111"] },
+    }),
+    flujo({
+      id: "flujo-ajeno",
+      nombre: "Ajeno",
+      usuario_id: OTHER,
+      meta_ads: { ad_ids: ["120211111111111111"] },
+    }),
+  ];
+  state.leads = [lead({ ctwa_ad_id: "120211111111111111" })];
+  state.ventas = [venta({ ctwa_ad_id: "120211111111111111", flujo_id: "flujo-propio", valor: 40 })];
+  const server = createServer();
+  try {
+    const res = await request(server, { query: `${RANGO}&usuario_id=${OTHER}` });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.kpis.leadsUnicos, 1);
+    assert.equal(res.body.kpis.ventas, 1);
+    assert.equal(res.body.grupos.length, 1);
+    assert.equal(res.body.grupos[0].flujoId, "flujo-propio");
+    assert.equal(res.body.grupos[0].origenes[0].origenId, "120211111111111111");
+    assert.equal(
+      calls.some((call) => call.url.includes("/flujos_builder") && call.url.includes(`usuario_id=eq.${USER}`)),
+      true
+    );
+    assert.equal(
+      calls.some((call) => call.url.includes(`usuario_id=eq.${OTHER}`)),
+      false
     );
   } finally {
     server.close();

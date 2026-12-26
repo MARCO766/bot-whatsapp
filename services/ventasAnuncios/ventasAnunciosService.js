@@ -7,12 +7,34 @@
 const { resolveDateRange } = require("../dateRangeService");
 const { leerInforme } = require("./repositorio");
 const { computeVentasPorAnuncios, normalizarConexion } = require("./resumen");
+const { agruparOrigenesPorFlujo } = require("./agruparFlujos");
 
 const AVISO_ORIGEN =
   "Este panel cuenta solo leads de anuncios de Meta con ctwa_ad_id válido y las ventas atribuidas a esos anuncios.";
 
 const AVISO_FLUJO =
   "Las ventas atribuidas corresponden al flujo seleccionado. Los leads publicitarios corresponden a toda la conexión WhatsApp y al periodo, porque el registro de leads no guarda el flujo.";
+
+const AVISO_AGRUPACION =
+  "Los anuncios se agrupan con la configuración actual de cada flujo. Esa agrupación no reconstruye el flujo histórico que recibió cada lead.";
+
+const AVISO_AGRUPACION_ERROR =
+  "No se pudo cargar la agrupación por flujo. Se muestran los orígenes del periodo sin agrupar.";
+
+function gruposSinAgrupar(origenes) {
+  const lista = Array.isArray(origenes) ? origenes : [];
+  if (!lista.length) return [];
+  return [
+    {
+      id: "origenes",
+      tipo: "origenes",
+      flujoId: null,
+      nombre: "Orígenes del periodo",
+      anunciosConfigurados: lista.length,
+      origenes: lista,
+    },
+  ];
+}
 
 /**
  * Ventana estable de los periodos dinámicos (hoy, ayer, 7d, 30d, 90d).
@@ -109,6 +131,15 @@ async function computeVentasAnuncios(usuarioId, query = {}, deps = {}) {
     flujoId: flujoId || null,
   });
 
+  const agrupacionDisponible = lectura.agrupacionDisponible !== false;
+  const grupos = agrupacionDisponible
+    ? agruparOrigenesPorFlujo({
+        origenes: resumen.origenes,
+        flujos: lectura.flujos,
+        flujoId: flujoId || null,
+      })
+    : gruposSinAgrupar(resumen.origenes);
+
   return {
     ok: true,
     leidoEn: now.toISOString(),
@@ -116,12 +147,15 @@ async function computeVentasAnuncios(usuarioId, query = {}, deps = {}) {
     flujoIgnorado: false,
     avisoOrigen: AVISO_ORIGEN,
     avisoFlujo: flujoId ? AVISO_FLUJO : null,
+    avisoAgrupacion: agrupacionDisponible ? AVISO_AGRUPACION : AVISO_AGRUPACION_ERROR,
+    agrupacionDisponible,
     kpis: {
       leadsUnicos: resumen.leadsUnicos,
       ventas: resumen.ventas,
       ingresosPorMoneda: resumen.ingresosPorMoneda,
     },
     origenes: resumen.origenes,
+    grupos,
     origenesTotal: resumen.origenesTotal,
     origenesOmitidos: resumen.origenesOmitidos,
     ventasFueraDeTabla: resumen.ventasFueraDeTabla,
@@ -132,6 +166,8 @@ async function computeVentasAnuncios(usuarioId, query = {}, deps = {}) {
 module.exports = {
   AVISO_ORIGEN,
   AVISO_FLUJO,
+  AVISO_AGRUPACION,
+  AVISO_AGRUPACION_ERROR,
   VENTANA_INFORME_MS,
   computeVentasAnuncios,
 };

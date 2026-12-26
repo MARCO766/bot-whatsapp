@@ -249,6 +249,51 @@ const sectionStyles = `
   background: linear-gradient(160deg, rgba(255,255,255,.045), rgba(15,23,42,.35));
   border: 1px solid rgba(148,163,184,.12);
 }
+.ventasAnunciosAccordion {
+  display: grid;
+  gap: 8px;
+}
+.ventasAnunciosGrupo {
+  border-radius: 12px;
+  border: 1px solid rgba(148,163,184,.12);
+  background: rgba(255,255,255,.03);
+  overflow: hidden;
+}
+.ventasAnunciosGrupoToggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ventasAnunciosGrupoToggle strong {
+  display: block;
+  color: #e2e8f0;
+  font-size: 13px;
+}
+.ventasAnunciosGrupoToggle small {
+  display: block;
+  margin-top: 2px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+.ventasAnunciosGrupoBody {
+  padding: 0 10px 10px;
+}
+.ventasAnunciosCompartido {
+  display: block;
+  margin-top: 2px;
+  color: #94a3b8;
+  font-size: 11px;
+}
 .ventasAnunciosTableHead {
   margin-bottom: 8px;
 }

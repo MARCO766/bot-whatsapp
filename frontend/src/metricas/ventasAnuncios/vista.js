@@ -6,6 +6,17 @@ export const AVISO_ORIGEN =
 export const AVISO_FLUJO =
   "Las ventas atribuidas corresponden al flujo seleccionado. Los leads publicitarios corresponden a toda la conexión WhatsApp y al periodo, porque el registro de leads no guarda el flujo.";
 
+export const AVISO_AGRUPACION =
+  "Los anuncios se agrupan con la configuración actual de cada flujo. Esa agrupación no reconstruye el flujo histórico que recibió cada lead.";
+
+export const AVISO_AGRUPACION_ERROR =
+  "No se pudo cargar la agrupación por flujo. Se muestran los orígenes del periodo sin agrupar.";
+
+export const INDICACION_COMPARTIDO = "Compartido con otros flujos";
+
+export const GRUPO_SIN_FLUJO = "sin_flujo";
+export const GRUPO_VARIOS_FLUJOS = "varios_flujos";
+
 export const CACHE_SECTION = "ventasAnuncios";
 
 export function cacheUsable(row, now = Date.now()) {
@@ -35,6 +46,55 @@ export function paginarOrigenes(origenes, page = 1, pageSize = PAGE_SIZE_TABLA) 
     totalPages,
     rows: list.slice(start, start + size),
   };
+}
+
+export function gruposDeRespuesta(data) {
+  const origenes = Array.isArray(data?.origenes) ? data.origenes : [];
+  if (data?.agrupacionDisponible === false) {
+    if (!origenes.length) return [];
+    return [
+      {
+        id: "origenes",
+        tipo: "origenes",
+        flujoId: null,
+        nombre: "Orígenes del periodo",
+        anunciosConfigurados: origenes.length,
+        origenes,
+      },
+    ];
+  }
+  if (Array.isArray(data?.grupos)) {
+    return data.grupos.filter((grupo) => Array.isArray(grupo?.origenes) && grupo.origenes.length > 0);
+  }
+  if (!origenes.length) return [];
+  return [
+    {
+      id: GRUPO_SIN_FLUJO,
+      tipo: GRUPO_SIN_FLUJO,
+      flujoId: null,
+      nombre: "Sin flujo asignado",
+      anunciosConfigurados: origenes.length,
+      origenes,
+    },
+  ];
+}
+
+function esGrupoValido(grupo) {
+  if (!grupo || typeof grupo !== "object") return false;
+  if (typeof grupo.id !== "string" || !grupo.id.trim()) return false;
+  if (typeof grupo.nombre !== "string" || !grupo.nombre.trim()) return false;
+  if (!Number.isFinite(Number(grupo.anunciosConfigurados))) return false;
+  if (!Array.isArray(grupo.origenes)) return false;
+  return grupo.origenes.every(
+    (origen) =>
+      origen &&
+      typeof origen.origenId === "string" &&
+      origen.origenId.trim() &&
+      Number.isFinite(Number(origen.leadsUnicos)) &&
+      Number.isFinite(Number(origen.entradas)) &&
+      origen.ventas != null &&
+      Number.isFinite(Number(origen.ventas))
+  );
 }
 
 function esMonto(item) {
@@ -77,6 +137,11 @@ export function validarRespuestaVentasAnuncios(data) {
       !Number.isFinite(Number(data.sinLinea.ventas)) ||
       !Array.isArray(data.sinLinea.ingresosPorMoneda)
     ) {
+      throw new Error("La respuesta de ventas por anuncios no es válida");
+    }
+  }
+  if (data.grupos != null) {
+    if (!Array.isArray(data.grupos) || !data.grupos.every(esGrupoValido)) {
       throw new Error("La respuesta de ventas por anuncios no es válida");
     }
   }
