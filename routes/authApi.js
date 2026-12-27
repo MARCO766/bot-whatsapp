@@ -5,6 +5,7 @@ const express = require("express");
 const router = express.Router();
 const { protegerApi } = require("../middlewares/auth");
 const { validarCredenciales } = require("../services/authService");
+const { disconnectSocketsForSession } = require("../services/socketSessionAuth");
 
 function log(msg, extra) {
   if (extra !== undefined) console.log(`[authApi] ${msg}`, extra);
@@ -67,9 +68,16 @@ router.post("/api/auth/logout", (req, res) => {
     return finishLogout();
   }
 
+  const sessionId = req.session.usuario ? req.sessionID : null;
+
   req.session.destroy((err) => {
+    if (sessionId) disconnectSocketsForSession(sessionId);
     if (err) {
       log("POST /api/auth/logout:", err.message);
+      return res.status(500).json({
+        ok: false,
+        error: "No se pudo cerrar la sesión",
+      });
     }
     finishLogout();
   });

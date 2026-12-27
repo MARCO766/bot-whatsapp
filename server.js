@@ -142,11 +142,11 @@ async function startServer() {
       secure: isProduction,
     },
   };
-  if (store) {
-    sessionOptions.store = store;
-  }
+  const sessionStore = store || new session.MemoryStore();
+  sessionOptions.store = sessionStore;
 
-  app.use(session(sessionOptions));
+  const sessionMiddleware = session(sessionOptions);
+  app.use(sessionMiddleware);
 
   app.use(webhookRoutes);
   app.use(adminRoutes);
@@ -284,11 +284,15 @@ async function startServer() {
   const { Server } = require("socket.io");
 
   const server = http.createServer(app);
+  const {
+    attachSocketSessionAuth,
+    buildSocketCorsOptions,
+    createSocketAllowRequest,
+  } = require("./services/socketSessionAuth");
 
   const io = new Server(server, {
-    cors: {
-      origin: "*"
-    }
+    cors: buildSocketCorsOptions(),
+    allowRequest: createSocketAllowRequest(),
   });
 
   app.set("io", io);
@@ -296,18 +300,7 @@ async function startServer() {
   const { setApp: setRealtimeApp } = require("./services/realtimeService");
   setRealtimeApp(app);
 
-  io.on("connection", (socket) => {
-    console.log("🟢 Cliente conectado al inbox:", socket.id);
-
-    socket.on("join-user", (usuarioId) => {
-      socket.join("user_" + usuarioId);
-      console.log("📡 Usuario unido a sala:", usuarioId);
-    });
-
-    socket.on("disconnect", () => {
-      console.log("🔴 Cliente desconectado:", socket.id);
-    });
-  });
+  attachSocketSessionAuth(io, sessionMiddleware, { store: sessionStore });
 
   server.listen(PORT, () => {
     const { startSeguimientoWorker } = require("./jobs/seguimientoWorker");

@@ -21,6 +21,7 @@ const {
   limpiarTokenReset,
 } = require("../services/passwordResetService");
 const { getAppUrl, sendEmail, isPasswordResetEmailConfigured } = require("../services/emailService");
+const { disconnectSocketsForSession } = require("../services/socketSessionAuth");
 const {
   startRegistration,
   verifyRegistration,
@@ -310,13 +311,32 @@ router.get("/logout", (req, res) => {
     res.send(renderLogoutPage());
   };
 
+  const failLogout = () => {
+    res.status(500).send(
+      renderAuthPage({
+        documentTitle: pageTitle("No se pudo cerrar sesión"),
+        cardTitle: "No se pudo cerrar sesión",
+        cardSubtitle: "La sesión sigue activa. Inténtalo de nuevo.",
+        cardBody: `
+      <p class="mb-login__message mb-login__message--error">No se pudo cerrar la sesión en el servidor.</p>
+      <a href="/logout" class="mb-login__submit" style="display:block;text-align:center;text-decoration:none">Reintentar</a>
+      <a href="/" class="mb-login__back">← Volver al inicio</a>
+        `,
+      })
+    );
+  };
+
   if (!req.session) {
     return finishLogout();
   }
 
+  const sessionId = req.session.usuario ? req.sessionID : null;
+
   req.session.destroy((err) => {
+    if (sessionId) disconnectSocketsForSession(sessionId);
     if (err) {
       console.error("ERROR LOGOUT:", err.message);
+      return failLogout();
     }
     finishLogout();
   });
