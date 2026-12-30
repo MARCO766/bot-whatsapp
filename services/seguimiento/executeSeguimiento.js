@@ -411,7 +411,15 @@ async function intentarReservarYEnviarPaso(item, io) {
     }
 
     const detalle = error.message || "Error enviando seguimiento";
-    console.error("[SEGUIMIENTO_WORKER_DEBUG] error envio", error);
+    console.error("[SEGUIMIENTO_WORKER_DEBUG] error envio", {
+      message: error?.message || null,
+      status: error?.response?.status ?? null,
+      code:
+        error?.response?.data?.error?.code ??
+        error?.response?.data?.code ??
+        error?.code ??
+        null,
+    });
     console.log("[SEGUIMIENTO_WORKER] error", {
       id: reservado.id,
       cliente: reservado.cliente_numero,

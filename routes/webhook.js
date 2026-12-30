@@ -377,7 +377,12 @@ if (phoneNumberIdWebhook) {
   );
 
   conexionWebhook = responseConexionWebhook.data?.[0];
-  console.log("CONEXION ENCONTRADA:", conexionWebhook);
+  console.log("CONEXION ENCONTRADA:", {
+    id: conexionWebhook?.id || null,
+    usuario_id: conexionWebhook?.usuario_id || null,
+    phone_number_id: conexionWebhook?.phone_id || phoneNumberIdWebhook || null,
+    nombre: conexionWebhook?.nombre || null,
+  });
 
   if (conexionWebhook) {
     usuarioIdWebhook = conexionWebhook.usuario_id;

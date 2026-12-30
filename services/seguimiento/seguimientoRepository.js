@@ -39,7 +39,11 @@ async function insertarProgramados(rows) {
       data: null,
       error: errBody,
     });
-    console.error("[SEGUIMIENTO_DEBUG] insert error", error);
+    console.error("[SEGUIMIENTO_DEBUG] insert error", {
+      message: error?.message || null,
+      status: error?.response?.status ?? null,
+      code: error?.response?.data?.code ?? error?.code ?? null,
+    });
     const detalle = errBody;
     console.error(
       "[SEGUIMIENTO] Supabase POST ERROR:",
